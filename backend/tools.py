@@ -5,11 +5,14 @@ from dotenv import load_dotenv
 import os
 from pypdf import PdfReader
 
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv()
 
-tavily = TavilyClient(
-    api_key=os.getenv("TAVILY_API_KEY")
-)
+tavily_api_key = os.getenv("TAVILY_API_KEY")
+try:
+    tavily = TavilyClient(api_key=tavily_api_key) if tavily_api_key else None
+except Exception:
+    tavily = None
 
 
 @tool
@@ -35,6 +38,8 @@ def analyze_resume(file_path: str) -> str:
 @tool
 def web_search(query: str) -> str:
     """Search the web for latest information."""
+    if not tavily:
+        return "Tavily search is not available. Please verify TAVILY_API_KEY in backend/.env."
 
     response = tavily.search(
         query=query,

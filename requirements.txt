@@ -10,5 +10,5 @@ pypdf
 chromadb
 sentence-transformers
 openai-whisper
-edge-tts
+edge-tts>=7.3.1
 audio-recorder-streamlit

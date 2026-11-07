@@ -1,64 +1,56 @@
+import os
 from pypdf import PdfReader
-
 import chromadb
+from sentence_transformers import SentenceTransformer
 
-from sentence_transformers import (
-    SentenceTransformer
-)
+# Embedding model with offline fallback
+try:
+    embedding_model = SentenceTransformer(
+        "all-MiniLM-L6-v2"
+    )
+except Exception:
+    try:
+        embedding_model = SentenceTransformer(
+            "all-MiniLM-L6-v2",
+            local_files_only=True
+        )
+    except Exception as e:
+        print(f"Warning: Failed to load embedding model: {e}")
+        embedding_model = None
 
-# Embedding model
-embedding_model = SentenceTransformer(
-    "all-MiniLM-L6-v2"
-)
+# Persistent ChromaDB with absolute path
+DB_PATH = os.path.join(os.path.dirname(__file__), "research_db")
+client = chromadb.PersistentClient(path=DB_PATH)
 
-# Persistent ChromaDB
-client = chromadb.PersistentClient(
-    path="./research_db"
-)
-
-collection = client.get_or_create_collection(
-    name="research_papers"
-)
+def get_collection():
+    return client.get_or_create_collection(name="research_papers")
 
 # Extract text from PDF
 def extract_pdf_text(file_path):
-
     reader = PdfReader(file_path)
-
     text = ""
-
     for page in reader.pages:
-
         text += page.extract_text()
-
     return text
+
 # Chunk text
 def chunk_text(text, chunk_size=500):
-
     chunks = []
-
     for i in range(0, len(text), chunk_size):
-
-        chunks.append(
-            text[i:i + chunk_size]
-        )
-
+        chunks.append(text[i:i + chunk_size])
     return chunks
 
 # Store research paper
 def store_research_paper(file_path):
-
+    if not embedding_model:
+        return
     text = extract_pdf_text(file_path)
-
     chunks = chunk_text(text)
 
+    col = get_collection()
     for idx, chunk in enumerate(chunks):
-
-        embedding = embedding_model.encode(
-            chunk
-        ).tolist()
-
-        collection.add(
+        embedding = embedding_model.encode(chunk).tolist()
+        col.add(
             documents=[chunk],
             embeddings=[embedding],
             ids=[f"{file_path}_{idx}"]
@@ -66,14 +58,17 @@ def store_research_paper(file_path):
 
 # Retrieve relevant chunks
 def retrieve_research_context(query):
-
-    query_embedding = embedding_model.encode(
-        query
-    ).tolist()
-
-    results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=3
-    )
-
-    return results["documents"][0]
+    if not embedding_model:
+        return []
+    try:
+        query_embedding = embedding_model.encode(query).tolist()
+        results = get_collection().query(
+            query_embeddings=[query_embedding],
+            n_results=3
+        )
+        if results and results.get("documents") and len(results["documents"]) > 0:
+            return results["documents"][0]
+        return []
+    except Exception as e:
+        print(f"Warning: retrieve_research_context error: {e}")
+        return []

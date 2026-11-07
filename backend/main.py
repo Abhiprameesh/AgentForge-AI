@@ -134,7 +134,12 @@ async def chat(user_input: UserInput):
                         {resume_text}
                         """
                     )
-                    extracted_data = json.loads(extraction_response.content.strip("`").replace("json", "").strip())
+                    raw_content = extraction_response.content.strip()
+                    if "```json" in raw_content:
+                        raw_content = raw_content.split("```json")[1].split("```")[0].strip()
+                    elif "```" in raw_content:
+                        raw_content = raw_content.split("```")[1].split("```")[0].strip()
+                    extracted_data = json.loads(raw_content)
                     profile_data["resume_uploaded"] = True
                     profile_data["career_interest"] = extracted_data.get("career_interest", "AI Research Internships")
                     profile_data["skills"] = extracted_data.get("skills", [])
@@ -182,17 +187,22 @@ async def chat(user_input: UserInput):
         audio_response_b64 = None
         if user_input.audio_data or "interview" in workflow_result.get("selected_agent", "").lower():
             # Generate audio if the user spoke to us OR if it's the interview agent
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as temp_mp3:
-                temp_mp3_path = temp_mp3.name
-            
-            # Voice can be changed: en-US-AriaNeural, en-US-GuyNeural, en-GB-SoniaNeural, etc.
-            communicate = edge_tts.Communicate(response_text, "en-US-AriaNeural")
-            await communicate.save(temp_mp3_path)
-            
-            with open(temp_mp3_path, "rb") as f:
-                audio_response_b64 = base64.b64encode(f.read()).decode("utf-8")
-            
-            os.remove(temp_mp3_path)
+            try:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as temp_mp3:
+                    temp_mp3_path = temp_mp3.name
+                
+                # Voice can be changed: en-US-AriaNeural, en-US-GuyNeural, en-GB-SoniaNeural, etc.
+                communicate = edge_tts.Communicate(response_text, "en-US-AriaNeural")
+                await communicate.save(temp_mp3_path)
+                
+                with open(temp_mp3_path, "rb") as f:
+                    audio_response_b64 = base64.b64encode(f.read()).decode("utf-8")
+                
+                if os.path.exists(temp_mp3_path):
+                    os.remove(temp_mp3_path)
+            except Exception as tts_err:
+                print(f"Warning: Edge-TTS synthesis failed: {tts_err}")
+                audio_response_b64 = None
 
         return {
             "response": response_text,
