@@ -11,10 +11,13 @@ from agent_memory import (
 
 def research_agent(
     user_input,
+    prompt=None,
     return_chunks=False
 ):
+    if prompt is None:
+        prompt = user_input
 
-    # RETRIEVE MEMORY
+    # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "research",
         user_input
@@ -24,13 +27,11 @@ def research_agent(
         memories
     )
 
-    # RETRIEVE RESEARCH CHUNKS
+    # RETRIEVE RESEARCH CHUNKS using clean user query for high-accuracy RAG
     research_context = ""
-
     retrieved_chunks = []
 
     try:
-
         retrieved_chunks = retrieve_research_context(
             user_input
         )
@@ -39,8 +40,7 @@ def research_agent(
             retrieved_chunks
         )
 
-    except:
-
+    except Exception:
         research_context = ""
 
     # LLM RESPONSE
@@ -55,7 +55,7 @@ def research_agent(
         {research_context}
 
         User Request:
-        {user_input}
+        {prompt}
 
         Responsibilities:
         - summarize research papers
@@ -75,7 +75,7 @@ def research_agent(
         """
     )
 
-    # STORE MEMORY
+    # STORE MEMORY (clean user query to prevent recursive prompt bloating)
     important_memory = f"""
     User:
     {user_input}

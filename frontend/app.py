@@ -62,6 +62,10 @@ with st.sidebar:
         type=["pdf"]
     )
 
+    if uploaded_file is not None:
+        file_size_kb = len(uploaded_file.getvalue()) // 1024
+        st.success(f"📎 Attached: **{uploaded_file.name}** ({file_size_kb} KB)")
+
     st.divider()
 
     st.subheader("🧠 Agent Observability")
@@ -96,14 +100,25 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button(
-        "🗑️ Clear Chat History",
-        use_container_width=True
-    ):
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("🗑️ Clear Chat", use_container_width=True):
+            st.session_state.messages = []
+            st.session_state.selected_agent = "None"
+            st.session_state.retrieved_chunks = []
+            st.rerun()
 
-        st.session_state.messages = []
-
-        st.rerun()
+    with col2:
+        if st.button("🧹 Reset Memory", use_container_width=True):
+            st.session_state.messages = []
+            st.session_state.selected_agent = "None"
+            st.session_state.retrieved_chunks = []
+            try:
+                requests.post("http://127.0.0.1:8000/reset-memory", timeout=5)
+                st.toast("✅ All vector memories & profiles reset!")
+            except Exception:
+                st.toast("⚠️ Could not reach backend to reset memory.")
+            st.rerun()
 
 # MAIN AREA
 st.title("🤖 AgentForge AI")
@@ -231,6 +246,14 @@ if user_input or audio_bytes:
                 "retrieved_chunks",
                 []
             )
+
+            # Update voice message placeholder with real transcribed text
+            transcribed_text = data.get("transcribed_text")
+            if transcribed_text and st.session_state.messages:
+                for msg in reversed(st.session_state.messages):
+                    if msg["role"] == "user" and "🎤" in msg["content"]:
+                        msg["content"] = f"🎤 {transcribed_text}"
+                        break
 
         except Exception as e:
 

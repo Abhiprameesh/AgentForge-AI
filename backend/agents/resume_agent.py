@@ -7,9 +7,13 @@ from agent_memory import (
 
 def resume_agent(
     user_input,
+    prompt=None,
     resume_text=""
 ):
-    # RETRIEVE MEMORY
+    if prompt is None:
+        prompt = user_input
+
+    # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "resume",
         user_input
@@ -36,7 +40,7 @@ def resume_agent(
         {memory_context}
 
         User Request:
-        {user_input}
+        {prompt}
 
         Responsibilities:
         - Analyze the uploaded resume text for ATS keyword alignment, phrasing, and formatting.
@@ -49,7 +53,7 @@ def resume_agent(
         """
     )
 
-    # STORE MEMORY
+    # STORE MEMORY (clean user query to prevent recursive prompt bloating)
     important_memory = f"""
     User:
     {user_input}

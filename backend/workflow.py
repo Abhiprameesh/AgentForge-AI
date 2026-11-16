@@ -29,9 +29,10 @@ from agents.interview_agent import (
 )
 
 # STATE
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
 
-    user_input: str
+    user_input: str          # Clean user message (for routing and memory retrieval)
+    user_prompt: str         # Full context with profile and past memories for LLM
     resume_text: str
     response: str
 
@@ -43,10 +44,11 @@ class AgentState(TypedDict):
 # NODES
 def router_node(state: AgentState):
 
-    user_input = state["user_input"]
+    # Route based on the clean user message to prevent profile keywords from biasing the decision
+    clean_query = state.get("user_input") or state.get("user_prompt", "")
 
     selected_agent = router_agent(
-        user_input
+        clean_query
     )
 
     return {
@@ -56,7 +58,8 @@ def router_node(state: AgentState):
 
 def resume_node(state: AgentState):
 
-    user_input = state["user_input"]
+    user_input = state.get("user_input", "")
+    prompt = state.get("user_prompt") or user_input
 
     resume_text = state.get(
         "resume_text",
@@ -64,8 +67,9 @@ def resume_node(state: AgentState):
     )
 
     response = resume_agent(
-        user_input,
-        resume_text
+        user_input=user_input,
+        prompt=prompt,
+        resume_text=resume_text
     )
 
     return {
@@ -78,10 +82,12 @@ def resume_node(state: AgentState):
 
 def research_node(state: AgentState):
 
-    user_input = state["user_input"]
+    user_input = state.get("user_input", "")
+    prompt = state.get("user_prompt") or user_input
 
     response, retrieved_chunks = research_agent(
-        user_input,
+        user_input=user_input,
+        prompt=prompt,
         return_chunks=True
     )
 
@@ -95,10 +101,12 @@ def research_node(state: AgentState):
 
 def interview_node(state: AgentState):
 
-    user_input = state["user_input"]
+    user_input = state.get("user_input", "")
+    prompt = state.get("user_prompt") or user_input
 
     response = interview_agent(
-        user_input
+        user_input=user_input,
+        prompt=prompt
     )
 
     return {
@@ -111,10 +119,12 @@ def interview_node(state: AgentState):
 
 def career_node(state: AgentState):
 
-    user_input = state["user_input"]
+    user_input = state.get("user_input", "")
+    prompt = state.get("user_prompt") or user_input
 
     response = career_agent(
-        user_input
+        user_input=user_input,
+        prompt=prompt
     )
 
     return {

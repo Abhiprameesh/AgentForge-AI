@@ -11,13 +11,13 @@ def get_collection():
 
 try:
     embedding_model = SentenceTransformer(
-        "all-MiniLM-L6-v2"
+        "all-MiniLM-L6-v2",
+        local_files_only=True
     )
 except Exception:
     try:
         embedding_model = SentenceTransformer(
-            "all-MiniLM-L6-v2",
-            local_files_only=True
+            "all-MiniLM-L6-v2"
         )
     except Exception as e:
         print(f"Warning: Failed to load agent memory embedding model: {e}")
@@ -25,14 +25,14 @@ except Exception:
 
 
 def store_agent_memory(agent_type, text):
-    if not embedding_model:
+    if not embedding_model or not text or not str(text).strip():
         return
     try:
-        embedding = embedding_model.encode(text).tolist()
-        mem_id = hashlib.md5(text.encode("utf-8")).hexdigest()
+        embedding = embedding_model.encode(str(text)).tolist()
+        mem_id = hashlib.md5(str(text).encode("utf-8")).hexdigest()
 
         get_collection().add(
-            documents=[text],
+            documents=[str(text)],
             embeddings=[embedding],
             metadatas=[{"agent": agent_type}],
             ids=[mem_id]
@@ -42,10 +42,10 @@ def store_agent_memory(agent_type, text):
 
 
 def retrieve_agent_memory(agent_type, query, n_results=3):
-    if not embedding_model:
+    if not embedding_model or not query or not str(query).strip():
         return []
     try:
-        query_embedding = embedding_model.encode(query).tolist()
+        query_embedding = embedding_model.encode(str(query)).tolist()
 
         results = get_collection().query(
             query_embeddings=[query_embedding],

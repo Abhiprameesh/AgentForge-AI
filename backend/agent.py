@@ -34,20 +34,57 @@ class GroqLLM:
         self.url = "https://api.groq.com/openai/v1/chat/completions"
 
     def invoke(self, prompt, **kwargs):
-        content_str = str(prompt)
+        messages = []
+        if isinstance(prompt, str):
+            messages = [{"role": "user", "content": prompt}]
+        elif isinstance(prompt, list):
+            for m in prompt:
+                if hasattr(m, "content"):
+                    role = "user"
+                    msg_type = getattr(m, "type", "")
+                    cls_name = m.__class__.__name__
+                    if msg_type == "system" or cls_name == "SystemMessage":
+                        role = "system"
+                    elif msg_type == "ai" or cls_name == "AIMessage":
+                        role = "assistant"
+                    messages.append({"role": role, "content": str(m.content)})
+                elif isinstance(m, dict):
+                    messages.append(m)
+                else:
+                    messages.append({"role": "user", "content": str(m)})
+        elif hasattr(prompt, "to_messages"):
+            for m in prompt.to_messages():
+                role = "system" if getattr(m, "type", "") == "system" else ("assistant" if getattr(m, "type", "") == "ai" else "user")
+                messages.append({"role": role, "content": str(m.content)})
+        elif hasattr(prompt, "content"):
+            messages = [{"role": "user", "content": str(prompt.content)}]
+        else:
+            messages = [{"role": "user", "content": str(prompt)}]
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
         }
         payload = {
             "model": self.model,
-            "messages": [{"role": "user", "content": content_str}],
+            "messages": messages,
             "temperature": self.temperature
         }
-        res = requests.post(self.url, headers=headers, json=payload, timeout=60)
-        res.raise_for_status()
-        text = res.json()["choices"][0]["message"]["content"]
-        return AIMessage(content=text)
+        try:
+            res = requests.post(self.url, headers=headers, json=payload, timeout=60)
+            if res.status_code != 200:
+                try:
+                    err_json = res.json()
+                    err_msg = err_json.get("error", {}).get("message", res.text)
+                except Exception:
+                    err_msg = res.text
+                raise RuntimeError(f"Groq API Error ({res.status_code}): {err_msg}")
+            text = res.json()["choices"][0]["message"]["content"]
+            return AIMessage(content=text)
+        except Exception as e:
+            if "Groq API Error" in str(e):
+                raise
+            raise RuntimeError(f"Failed to communicate with Groq API: {str(e)}")
 
 
 groq_api_key = os.getenv("GROQ_API_KEY")

@@ -9,6 +9,7 @@ This project is divided into a **FastAPI backend** and a **Streamlit frontend**,
 ![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq-F55036?style=for-the-badge&logo=groq&logoColor=white)
 ![Google Gemini](https://img.shields.io/badge/Google_Gemini-8E75C2?style=for-the-badge&logo=googlegemini&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1C3D5A?style=for-the-badge&logo=network&logoColor=white)
 ![ChromaDB](https://img.shields.io/badge/ChromaDB-0080FF?style=for-the-badge&logo=google-cloud&logoColor=white)
@@ -34,10 +35,11 @@ It is designed specifically for **AI/ML candidates** who need to mock-interview 
 ## ✨ Key Features
 
 *   **Multi-Agent Graph Orchestration:** Specialized agents coordinate dynamically using LangGraph.
-*   **Vocal Mock Technical Interviews:** Immersive voice-to-voice interview loops using speech-to-text (**OpenAI Whisper**) and text-to-speech (**Edge-TTS**).
+*   **Dual LLM Provider Support:** Native support for both **Groq** (`openai/gpt-oss-120b`, `llama-3.3-70b-versatile`) for ultra-fast inference and **Google Gemini** (`gemini-3-flash-preview`, `gemini-3.5-flash`).
+*   **Vocal Mock Technical Interviews:** Immersive voice-to-voice interview loops using speech-to-text (**OpenAI Whisper**) and resilient text-to-speech (**Edge-TTS**).
 *   **Vector-Based Research Paper RAG:** Deep semantic retrieval over complex research PDFs to ask technical questions and critique methodologies.
 *   **Automated Resume ATS Analysis:** Immediate parsing and keyword critique mapping candidate backgrounds directly to target AI job roles.
-*   **Stateful Memory Systems:** Dual-layer memory utilizing persistent vector memories (**ChromaDB**) and persistent user profiles.
+*   **Stateful Memory Systems:** Multi-layer memory utilizing persistent vector memories (**ChromaDB**), agent-specific isolated memories, and persistent user profiles.
 
 ---
 
@@ -47,16 +49,18 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 
 ### 🖥️ Frontend Client
 *   **Streamlit:** Web interface with low-friction, responsive interactive components.
-*   **Edge-TTS:** Real-time spoken dialogue generation via text-to-speech synthesis.
+*   **Audio-Recorder-Streamlit:** Browser-based voice recording widget.
+*   **Edge-TTS (v7.3.1+):** Real-time spoken dialogue generation via Microsoft neural text-to-speech.
 
 ### ⚙️ Backend Web API
 *   **FastAPI:** Asynchronous, high-performance web routing framework.
 *   **Uvicorn:** ASGI server for executing the FastAPI application.
 
 ### 🧠 Agentic Orchestration & AI
-*   **LangGraph:** Stateful agent orchestration framework for multi-agent loops.
-*   **Google Gemini (via Gen AI SDK):** Primary reasoning and agent router LLM.
-*   **Sentence-Transformers (`all-MiniLM-L6-v2`):** Local model generating dense vector embeddings.
+*   **LangGraph:** Stateful agent orchestration framework for multi-agent loops and conditional routing.
+*   **Groq API (Recommended):** Ultra-low latency inference using models such as `openai/gpt-oss-120b` or `llama-3.3-70b-versatile` (14,400 free requests/day).
+*   **Google Gemini:** Multi-model support with `gemini-3-flash-preview` and `gemini-3.5-flash` via LangChain Google GenAI.
+*   **Sentence-Transformers (`all-MiniLM-L6-v2`):** Dense vector embeddings with offline fallback mechanisms.
 *   **OpenAI Whisper:** Speech-to-text transcription engine.
 *   **Tavily Search API:** Live search results for candidate career matchmaking.
 
@@ -68,9 +72,13 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 
 ## 📊 Engineering & Performance Highlights
 
+*   **Multi-Provider LLM Flexibility:** Built-in adapter layer that seamlessly switches between **Groq** and **Google Gemini** depending on which API key is configured in `.env`. Includes response normalization to guarantee consistent string output across all graph nodes.
 *   **Non-Blocking Async Backend:** Synced CPU-heavy Whisper transcriptions and PDF vector encodings are offloaded to an asynchronous worker thread pool using `asyncio.to_thread`. FastAPI’s main event loop remains unblocked.
+*   **Resilient Audio Pipeline:** Upgraded to `edge-tts>=7.3.1` to maintain compatibility with Microsoft's latest WebSocket authentication handshake, with safe try-except boundaries ensuring text responses succeed even if voice synthesis encounters temporary network hiccups.
+*   **Robust Vector Memory Management:** Fixed directory fragmentation by anchoring ChromaDB persistence paths to absolute backend locations, and implemented dynamic collection getters (`get_collection()`) to prevent stale memory handles.
+*   **Offline Fallback for Embeddings:** Pre-cached SentenceTransformer models with local-only fallback prevent cold-start crashes during Hugging Face Hub connectivity delays or rate limits.
 *   **Deterministic Cryptographic Memory IDs:** Swapped Python's non-deterministic built-in `hash()` for stable MD5 hashing (`hashlib.md5`). This prevents memory duplication and database bloat in ChromaDB across server reboots.
-*   **Optimized Graph Latency:** Removed redundant planning steps to run a clean conditional-routing architecture. Cut API response latency in half, saving **1.5 - 2.0 seconds** of redundant LLM processing per turn.
+*   **Optimized Graph Latency:** Removed redundant planning steps to run a clean conditional-routing architecture.
 *   **Smart Profile Ingestion:** Ingested resumes are analyzed dynamically via LLM extraction to populate the candidate's actual skills and career focus, replacing old hardcoded defaults.
 
 ---
@@ -79,7 +87,7 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 
 *   **Multi-Agent Orchestration & Delegation:** Graph state routing based on intent classification.
 *   **Retrieval-Augmented Generation (RAG):** Context injection using local SentenceTransformer embeddings and persistent ChromaDB indexing.
-*   **Dual-Layer Memory Systems:** Coexistence of global chat-level vector stores, agent-specific localized contexts, and serialized JSON profiles.
+*   **Multi-Layer Memory Systems:** Coexistence of global chat-level vector stores, agent-specific localized contexts, and serialized JSON profiles.
 *   **Speech-to-Text & Text-to-Speech Pipelines:** Processing raw voice messages to text and synthesizing human-like audio streams.
 *   **Concurrent Thread Offloading:** Designing high-throughput web app backends by isolating computational AI bottlenecks from async networking.
 
@@ -128,10 +136,11 @@ AgentForge-AI/
 │
 ├── backend/                  # FastAPI Backend Server
 │   ├── .env                  # API keys and local configuration
+│   ├── .env.example          # Template for environment variables
 │   ├── main.py               # FastAPI server entry point & async API endpoints
 │   ├── workflow.py           # LangGraph conditional graph declaration
-│   ├── agent.py              # LLM client configuration
-│   ├── tools.py              # External agent tool bindings
+│   ├── agent.py              # Multi-provider LLM client (Groq / Gemini)
+│   ├── tools.py              # External agent tool bindings (Tavily, PDF extraction)
 │   ├── research_agent.py     # Local SentenceTransformer + PDF parsing pipeline
 │   ├── memory.py             # Chat history structure
 │   ├── profile_memory.py     # Persistent candidate profile management
@@ -162,8 +171,10 @@ AgentForge-AI/
 
 ### 1. Prerequisites
 Ensure you have **Python 3.10+** installed on your system. You will need API keys for:
-* Google Gemini (`GOOGLE_API_KEY`)
-* Tavily Search (`TAVILY_API_KEY`)
+* **LLM Provider (Choose one or both):**
+  * **Groq API (`GROQ_API_KEY`)** — *Recommended for speed and 14,400 free requests/day*: [Get a free Groq key](https://console.groq.com/keys)
+  * **Google Gemini (`GOOGLE_API_KEY`)**: [Get a Gemini key](https://aistudio.google.com/)
+* **Tavily Search (`TAVILY_API_KEY`)**: [Get a Tavily key](https://tavily.com/)
 
 ### 2. Installation
 ```bash
@@ -173,8 +184,10 @@ cd AgentForge-AI
 
 # Create and activate a virtual environment
 python -m venv .venv
-# On Windows:
-.venv\Scripts\activate
+# On Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# On Windows (CMD):
+.venv\Scripts\activate.bat
 # On Mac/Linux:
 source .venv/bin/activate
 
@@ -183,9 +196,15 @@ pip install -r requirements.txt
 ```
 
 ### 3. Environment Variables
-Create a `.env` file in the `backend/` directory:
+Create a `.env` file in the `backend/` directory (or copy `backend/.env.example`):
 ```env
-GOOGLE_API_KEY=your_gemini_api_key
+# Primary LLM: Groq (Recommended - 14,400 free requests/day)
+GROQ_API_KEY=your_groq_api_key
+
+# Alternative LLM: Google Gemini (Active if GROQ_API_KEY is omitted)
+# GOOGLE_API_KEY=your_gemini_api_key
+
+# Web Search Provider
 TAVILY_API_KEY=your_tavily_api_key
 ```
 
@@ -198,12 +217,14 @@ Open two separate terminals and activate the virtual environment in both.
 cd backend
 uvicorn main:app --reload
 ```
+*(Wait until you see `Application startup complete.` on `http://127.0.0.1:8000`)*
 
 **Terminal 2: Start the Streamlit Frontend**
 ```bash
 cd frontend
 streamlit run app.py
 ```
+*(Automatically opens at `http://localhost:8501`)*
 
 ---
 

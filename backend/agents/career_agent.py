@@ -5,9 +5,11 @@ from agent_memory import (
     retrieve_agent_memory
 )
 
-def career_agent(user_input):
+def career_agent(user_input, prompt=None):
+    if prompt is None:
+        prompt = user_input
 
-    # RETRIEVE MEMORY
+    # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "career",
         user_input
@@ -25,7 +27,7 @@ def career_agent(user_input):
         {memory_context}
 
         User Request:
-        {user_input}
+        {prompt}
 
         Responsibilities:
         - AI/ML career guidance
@@ -40,7 +42,7 @@ def career_agent(user_input):
         """
     )
 
-    # STORE MEMORY
+    # STORE MEMORY (store clean user query to prevent recursive prompt bloating)
     important_memory = f"""
     User:
     {user_input}

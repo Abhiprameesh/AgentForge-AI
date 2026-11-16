@@ -3,33 +3,44 @@ from pydantic import BaseModel
 import base64
 import tempfile
 import os
+import shutil
+import glob
+import hashlib
+import json
+import asyncio
 
-# Add ffmpeg to PATH dynamically for Windows
-ffmpeg_path = r"C:\Users\Abhinand Prameesh\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1.1-full_build\bin"
-if os.path.exists(ffmpeg_path) and ffmpeg_path not in os.environ["PATH"]:
-    os.environ["PATH"] = ffmpeg_path + os.pathsep + os.environ["PATH"]
+# Ensure ffmpeg is in PATH for Whisper on Windows
+if not shutil.which("ffmpeg"):
+    candidate_paths = [
+        r"C:\Users\Abhinand Prameesh\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1.1-full_build\bin"
+    ]
+    candidate_paths.extend(glob.glob(os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin")))
+    for p in candidate_paths:
+        if os.path.exists(p) and p not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = p + os.pathsep + os.environ["PATH"]
+            break
 
 import whisper
 import edge_tts
-import asyncio
 
 from agent import llm
-import json
-
-from research_agent import store_research_paper
+from research_agent import store_research_paper, client as res_client
 from workflow import app_workflow
 
 from vector_memory import (
     store_memory,
-    retrieve_memory
+    retrieve_memory,
+    client as chat_client
 )
+
+from agent_memory import client as agent_client
 
 from profile_memory import (
     save_profile,
     load_profile
 )
 
-app = FastAPI()
+app = FastAPI(title="AgentForge AI Backend")
 
 # Load Whisper model globally to save time
 print("Loading Whisper model...")
@@ -42,11 +53,41 @@ except Exception as e:
 
 # INPUT MODEL
 class UserInput(BaseModel):
-
     message: str | None = None
     audio_data: str | None = None
     resume_path: str | None = None
     doc_type: str = "Resume"
+
+# RESET MEMORY ENDPOINT
+@app.post("/reset-memory")
+async def reset_memory_endpoint():
+    try:
+        # Reset all 3 ChromaDB collections
+        for client, name in [
+            (chat_client, "chat_memory"),
+            (agent_client, "agent_memory"),
+            (res_client, "research_papers")
+        ]:
+            try:
+                client.delete_collection(name)
+            except Exception:
+                pass
+            client.get_or_create_collection(name)
+
+        # Clear user profile
+        save_profile({})
+
+        # Remove uploaded document if present
+        uploaded_doc = os.path.join(os.path.dirname(__file__), "uploaded_document.pdf")
+        if os.path.exists(uploaded_doc):
+            try:
+                os.remove(uploaded_doc)
+            except Exception:
+                pass
+
+        return {"status": "success", "message": "All memories, vectors, and profiles reset successfully."}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
 # CHAT ENDPOINT
 @app.post("/chat")
@@ -65,7 +106,8 @@ async def chat(user_input: UserInput):
             user_input.message = result["text"].strip()
             
             # Cleanup temp file
-            os.remove(temp_audio_path)
+            if os.path.exists(temp_audio_path):
+                os.remove(temp_audio_path)
         
         if not user_input.message:
             return {"response": "Please provide a message or audio input."}
@@ -79,36 +121,24 @@ async def chat(user_input: UserInput):
             user_input.message
         )
 
-        memory_context = "\n".join(
-            relevant_memories
-        )
-
-        memory_context = f"""
+        memory_context = "\n".join(relevant_memories) if relevant_memories else ""
+        formatted_memory = f"""
         These are important memories from previous conversations:
-
         {memory_context}
-
         Use them only if relevant.
-        """
+        """ if memory_context else ""
 
         # Document handling
         resume_text = ""
 
-        if user_input.resume_path:
-            
+        if user_input.resume_path and os.path.exists(user_input.resume_path):
             if user_input.doc_type == "Research Paper":
-                # Store research paper embeddings only (Offloaded to DB worker thread)
+                # Store research paper embeddings only (deduplicated by hash)
                 try:
                     await asyncio.to_thread(store_research_paper, user_input.resume_path)
-                except:
-                    pass
+                except Exception as e:
+                    print(f"Warning: store_research_paper error: {e}")
             else:
-                # Store resume embeddings (optional) and extract text
-                try:
-                    await asyncio.to_thread(store_research_paper, user_input.resume_path)
-                except:
-                    pass
-                
                 from tools import analyze_resume
 
                 # Offload heavy PDF parsing to thread pool
@@ -117,54 +147,58 @@ async def chat(user_input: UserInput):
                     {"file_path": user_input.resume_path}
                 )
 
-                # Dynamically extract career interest and skills from resume using LLM
-                try:
-                    extraction_response = await asyncio.to_thread(
-                        llm.invoke,
-                        f"""
-                        You are an expert profile extractor.
-                        Analyze the following resume text and extract two key details in JSON format:
-                        1. "career_interest": A highly specific career focus (e.g. "Computer Vision Engineer", "MLOps Professional", "NLP Specialist") based on their projects/experience.
-                        2. "skills": A list of their top technical skills (maximum 10).
+                # Dynamically extract career interest and skills only when a new resume is uploaded
+                current_resume_hash = hashlib.md5(resume_text.encode("utf-8")).hexdigest() if resume_text else ""
+                if resume_text and profile_data.get("resume_hash") != current_resume_hash:
+                    try:
+                        extraction_response = await asyncio.to_thread(
+                            llm.invoke,
+                            f"""
+                            You are an expert profile extractor.
+                            Analyze the following resume text and extract two key details in JSON format:
+                            1. "career_interest": A highly specific career focus (e.g. "Computer Vision Engineer", "MLOps Professional", "NLP Specialist") based on their projects/experience.
+                            2. "skills": A list of their top technical skills (maximum 10).
 
-                        Return ONLY a raw valid JSON object with the keys "career_interest" and "skills".
-                        Do not wrap in markdown or backticks.
+                            Return ONLY a raw valid JSON object with the keys "career_interest" and "skills".
+                            Do not wrap in markdown or backticks.
 
-                        Resume Text:
-                        {resume_text}
-                        """
-                    )
-                    raw_content = extraction_response.content.strip()
-                    if "```json" in raw_content:
-                        raw_content = raw_content.split("```json")[1].split("```")[0].strip()
-                    elif "```" in raw_content:
-                        raw_content = raw_content.split("```")[1].split("```")[0].strip()
-                    extracted_data = json.loads(raw_content)
-                    profile_data["resume_uploaded"] = True
-                    profile_data["career_interest"] = extracted_data.get("career_interest", "AI Research Internships")
-                    profile_data["skills"] = extracted_data.get("skills", [])
-                except Exception as ex:
-                    profile_data["resume_uploaded"] = True
-                    profile_data["career_interest"] = "AI Research Internships"
-                    profile_data["skills"] = []
-                
-                save_profile(profile_data)
+                            Resume Text:
+                            {resume_text}
+                            """
+                        )
+                        raw_content = extraction_response.content.strip()
+                        if "```json" in raw_content:
+                            raw_content = raw_content.split("```json")[1].split("```")[0].strip()
+                        elif "```" in raw_content:
+                            raw_content = raw_content.split("```")[1].split("```")[0].strip()
+                        extracted_data = json.loads(raw_content)
+                        profile_data["resume_uploaded"] = True
+                        profile_data["resume_hash"] = current_resume_hash
+                        profile_data["career_interest"] = extracted_data.get("career_interest", "AI Research Internships")
+                        profile_data["skills"] = extracted_data.get("skills", [])
+                        save_profile(profile_data)
+                    except Exception as ex:
+                        profile_data["resume_uploaded"] = True
+                        profile_data["resume_hash"] = current_resume_hash
+                        profile_data["career_interest"] = "AI Research Internships"
+                        profile_data["skills"] = []
+                        save_profile(profile_data)
 
         # Run LangGraph workflow (Offloaded to workflow worker thread)
         workflow_result = await asyncio.to_thread(
             app_workflow.invoke,
             {
-                "user_input": f"""
+                "user_input": user_input.message,
+                "user_prompt": f"""
                 User Profile:
                 {profile_data}
 
                 Previous Relevant Memories:
-                {memory_context}
+                {formatted_memory}
 
                 Current User Message:
                 {user_input.message}
                 """,
-
                 "resume_text": resume_text
             }
         )
@@ -186,12 +220,10 @@ async def chat(user_input: UserInput):
         # Generate Audio Response with Edge-TTS
         audio_response_b64 = None
         if user_input.audio_data or "interview" in workflow_result.get("selected_agent", "").lower():
-            # Generate audio if the user spoke to us OR if it's the interview agent
             try:
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as temp_mp3:
                     temp_mp3_path = temp_mp3.name
                 
-                # Voice can be changed: en-US-AriaNeural, en-US-GuyNeural, en-GB-SoniaNeural, etc.
                 communicate = edge_tts.Communicate(response_text, "en-US-AriaNeural")
                 await communicate.save(temp_mp3_path)
                 
@@ -208,11 +240,11 @@ async def chat(user_input: UserInput):
             "response": response_text,
             "selected_agent": workflow_result.get("selected_agent", "Unknown"),
             "retrieved_chunks": workflow_result.get("retrieved_chunks", []),
-            "audio_response": audio_response_b64
+            "audio_response": audio_response_b64,
+            "transcribed_text": user_input.message if user_input.audio_data else None
         }
 
     except Exception as e:
-
         return {
             "response": f"Error: {str(e)}"
         }

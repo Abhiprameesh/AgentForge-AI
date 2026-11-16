@@ -11,6 +11,8 @@ def get_collection():
 
 # Store memory
 def store_memory(text):
+    if not text or not str(text).strip():
+        return
     try:
         mem_id = hashlib.md5(text.encode("utf-8")).hexdigest()
         get_collection().add(
@@ -22,9 +24,11 @@ def store_memory(text):
 
 # Retrieve memory
 def retrieve_memory(query):
+    if not query or not str(query).strip():
+        return []
     try:
         results = get_collection().query(
-            query_texts=[query],
+            query_texts=[str(query)],
             n_results=2
         )
         if results and results.get("documents") and len(results["documents"]) > 0:

@@ -20,17 +20,19 @@ def analyze_resume(file_path: str) -> str:
     """
     Analyze a resume PDF and provide improvement suggestions.
     """
-
     try:
+        if not file_path or not os.path.exists(file_path):
+            return "File not found."
 
         reader = PdfReader(file_path)
-
         resume_text = ""
 
         for page in reader.pages:
-            resume_text += page.extract_text()
+            extracted = page.extract_text()
+            if extracted:
+                resume_text += extracted + "\n"
 
-        return resume_text
+        return resume_text.strip()
 
     except Exception as e:
         return f"Resume analysis error: {str(e)}"

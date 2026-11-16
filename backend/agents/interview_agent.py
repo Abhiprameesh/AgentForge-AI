@@ -5,9 +5,11 @@ from agent_memory import (
     retrieve_agent_memory
 )
 
-def interview_agent(user_input):
+def interview_agent(user_input, prompt=None):
+    if prompt is None:
+        prompt = user_input
 
-    # RETRIEVE MEMORY
+    # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "interview",
         user_input
@@ -25,7 +27,7 @@ def interview_agent(user_input):
         {memory_context}
 
         User Request / Answer:
-        {user_input}
+        {prompt}
 
         Responsibilities:
         - Conduct a mock interview based on the user's resume and career interests.
@@ -38,7 +40,7 @@ def interview_agent(user_input):
         """
     )
 
-    # STORE MEMORY
+    # STORE MEMORY (clean user query to prevent recursive prompt bloating)
     important_memory = f"""
     User:
     {user_input}
