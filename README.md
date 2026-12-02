@@ -35,7 +35,9 @@ It is designed specifically for **AI/ML candidates** who need to mock-interview 
 ## ✨ Key Features
 
 *   **Multi-Agent Graph Orchestration:** Specialized agents coordinate dynamically using LangGraph.
-*   **Dual LLM Provider Support:** Native support for both **Groq** (`openai/gpt-oss-120b`, `llama-3.3-70b-versatile`) for ultra-fast inference and **Google Gemini** (`gemini-3-flash-preview`, `gemini-3.5-flash`).
+*   **Model Context Protocol (MCP) Integration:** Standardized, decoupled tool server using FastMCP and dynamic tool discovery, converting MCP tools into LangChain structured tools.
+*   **Autonomous Tool Execution Loop:** LangGraph `ToolNode` and conditional routing allowing LLMs to autonomously request, execute, and synthesize multi-turn tool results with configurable recursion limits.
+*   **Dual LLM Provider Support:** Native support for both **Groq** (`openai/gpt-oss-120b`, `llama-3.3-70b-versatile`) with native tool-calling and **Google Gemini** (`gemini-3-flash-preview`, `gemini-3.5-flash`).
 *   **Vocal Mock Technical Interviews:** Immersive voice-to-voice interview loops using speech-to-text (**OpenAI Whisper**) and resilient text-to-speech (**Edge-TTS**).
 *   **Vector-Based Research Paper RAG:** Deep semantic retrieval over complex research PDFs to ask technical questions and critique methodologies.
 *   **Automated Resume ATS Analysis:** Immediate parsing and keyword critique mapping candidate backgrounds directly to target AI job roles.
@@ -53,8 +55,13 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 *   **Edge-TTS (v7.3.1+):** Real-time spoken dialogue generation via Microsoft neural text-to-speech.
 
 ### ⚙️ Backend Web API
-*   **FastAPI:** Asynchronous, high-performance web routing framework.
+*   **FastAPI:** Asynchronous, high-performance web routing framework with lifespan lifecycle hooks.
 *   **Uvicorn:** ASGI server for executing the FastAPI application.
+
+### 🔌 Model Context Protocol (MCP) & Autonomous Tools
+*   **FastMCP / Python MCP SDK:** Decoupled, standards-compliant tool server exposing validated tools with typed Pydantic schemas.
+*   **MCPClientManager:** Dynamic tool discovery client supporting direct in-process, stdio subprocess, and SSE transports.
+*   **LangGraph ToolNode:** Native tool execution node dynamically routing tool calls back to calling specialist agents.
 
 ### 🧠 Agentic Orchestration & AI
 *   **LangGraph:** Stateful agent orchestration framework for multi-agent loops and conditional routing.
@@ -117,6 +124,30 @@ graph TD
         RouteDecision -->|research| ResearchNode[Research Paper RAG Agent]
         RouteDecision -->|interview| InterviewNode[Mock Technical Interviewer]
         RouteDecision -->|career| CareerNode[General AI/ML Career Mentor]
+
+        ResumeNode --> ToolCheck{Tool Calls?}
+        ResearchNode --> ToolCheck
+        InterviewNode --> ToolCheck
+        CareerNode --> ToolCheck
+
+        ToolCheck -->|Yes & iters < max| ToolNode[LangGraph ToolNode: FastMCP Tools]
+        ToolNode -->|Tool Results ToolMessage| RouteBack{Route Back to Active Agent}
+        RouteBack --> ResumeNode
+        RouteBack --> ResearchNode
+        RouteBack --> InterviewNode
+        RouteBack --> CareerNode
+
+        ToolCheck -->|No or iters >= max| EndNode[END: Final Synthesized Response]
+    end
+
+    subgraph MCPServer [Model Context Protocol]
+        ToolNode <-->|JSON-RPC / Direct Execution| MCPServerInst[FastMCP Server: 6 Standard Tools]
+        MCPServerInst --> T1[web_search]
+        MCPServerInst --> T2[get_current_time]
+        MCPServerInst --> T3[motivational_quote]
+        MCPServerInst --> T4[resume_tip]
+        MCPServerInst --> T5[generate_ml_interview_question]
+        MCPServerInst --> T6[query_research_papers]
     end
 
     subgraph MemoryLayer [State & Vector Memory Layer]
@@ -134,14 +165,16 @@ graph TD
 ```text
 AgentForge-AI/
 │
-├── backend/                  # FastAPI Backend Server
+├── backend/                  # FastAPI Backend Server & MCP Server
 │   ├── .env                  # API keys and local configuration
 │   ├── .env.example          # Template for environment variables
-│   ├── main.py               # FastAPI server entry point & async API endpoints
-│   ├── workflow.py           # LangGraph conditional graph declaration
-│   ├── agent.py              # Multi-provider LLM client (Groq / Gemini)
-│   ├── tools.py              # External agent tool bindings (Tavily, PDF extraction)
-│   ├── research_agent.py     # Local SentenceTransformer + PDF parsing pipeline
+│   ├── main.py               # FastAPI server entry point & lifespan lifecycle
+│   ├── mcp_server.py         # Official FastMCP Server exposing 6 tools
+│   ├── mcp_client.py         # Dynamic MCP Client Manager & tool wrappers
+│   ├── workflow.py           # LangGraph autonomous tool loop & conditional graph
+│   ├── agent.py              # Multi-provider LLM client with native tool calling
+│   ├── tools.py              # Native file tools (PDF extraction)
+│   ├── research_agent.py     # SentenceTransformer + PDF parsing pipeline
 │   ├── memory.py             # Chat history structure
 │   ├── profile_memory.py     # Persistent candidate profile management
 │   ├── vector_memory.py      # ChromaDB global conversation memory
@@ -160,6 +193,9 @@ AgentForge-AI/
 │
 ├── frontend/                 # Streamlit Frontend Client
 │   └── app.py                # Chat interface & audio recording client
+│
+├── tests/                    # Comprehensive Test Suite
+│   └── test_phase1_mcp.py    # 15 Phase 1 verification tests (all passing)
 │
 ├── requirements.txt          # Python dependencies
 └── README.md                 # Project documentation
@@ -225,6 +261,19 @@ cd frontend
 streamlit run app.py
 ```
 *(Automatically opens at `http://localhost:8501`)*
+
+**Terminal 3 (Optional): Run the MCP Server Standalone**
+```bash
+python backend/mcp_server.py
+```
+*(Runs the FastMCP tool server over stdio for external MCP clients or inspector)*
+
+### 5. Running Verification Tests
+Execute the comprehensive Phase 1 test suite verifying MCP tools, LLM tool-calling, LangGraph conditional loop, and memory preservation:
+```bash
+pytest tests/test_phase1_mcp.py -v
+```
+*(All 15 verification tests covering server, client, tools, routing, guardrails, and memory pass cleanly)*
 
 ---
 

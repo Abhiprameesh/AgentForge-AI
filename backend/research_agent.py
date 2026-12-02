@@ -79,14 +79,14 @@ def store_research_paper(file_path):
         )
 
 # Retrieve relevant chunks
-def retrieve_research_context(query):
+def retrieve_research_context(query, n_results=3):
     if not embedding_model or not query or not str(query).strip():
         return []
     try:
         query_embedding = embedding_model.encode(str(query)).tolist()
         results = get_collection().query(
             query_embeddings=[query_embedding],
-            n_results=3
+            n_results=max(1, min(int(n_results), 10))
         )
         if results and results.get("documents") and len(results["documents"]) > 0:
             return results["documents"][0]

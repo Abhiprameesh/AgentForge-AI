@@ -8,6 +8,8 @@ import glob
 import hashlib
 import json
 import asyncio
+from contextlib import asynccontextmanager
+import sys
 
 # Ensure ffmpeg is in PATH for Whisper on Windows
 if not shutil.which("ffmpeg"):
@@ -39,8 +41,25 @@ from profile_memory import (
     save_profile,
     load_profile
 )
+from mcp_client import mcp_client_manager
 
-app = FastAPI(title="AgentForge AI Backend")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Initialize MCP client and discover tools
+    try:
+        await mcp_client_manager.initialize()
+        print("MCP Client Manager initialized successfully.", file=sys.stderr)
+    except Exception as e:
+        print(f"Warning: MCP Client Manager initialization error: {e}", file=sys.stderr)
+    yield
+    # Shutdown MCP client connections cleanly
+    try:
+        await mcp_client_manager.close()
+        print("MCP Client Manager shut down cleanly.", file=sys.stderr)
+    except Exception as e:
+        print(f"Warning: MCP Client Manager close error: {e}", file=sys.stderr)
+
+app = FastAPI(title="AgentForge AI Backend", lifespan=lifespan)
 
 # Load Whisper model globally to save time
 print("Loading Whisper model...")
@@ -184,26 +203,33 @@ async def chat(user_input: UserInput):
                         profile_data["skills"] = []
                         save_profile(profile_data)
 
-        # Run LangGraph workflow (Offloaded to workflow worker thread)
-        workflow_result = await asyncio.to_thread(
-            app_workflow.invoke,
-            {
-                "user_input": user_input.message,
-                "user_prompt": f"""
-                User Profile:
-                {profile_data}
+        # Run LangGraph workflow with native async execution & fallback
+        workflow_input = {
+            "user_input": user_input.message,
+            "user_prompt": f"""
+            User Profile:
+            {profile_data}
 
-                Previous Relevant Memories:
-                {formatted_memory}
+            Previous Relevant Memories:
+            {formatted_memory}
 
-                Current User Message:
-                {user_input.message}
-                """,
-                "resume_text": resume_text
-            }
-        )
+            Current User Message:
+            {user_input.message}
+            """,
+            "resume_text": resume_text,
+            "max_tool_iterations": 5
+        }
 
-        response_text = workflow_result["response"]
+        try:
+            workflow_result = await app_workflow.ainvoke(workflow_input)
+        except Exception:
+            # Fallback to threaded invocation if async execution encounters thread/loop issues
+            workflow_result = await asyncio.to_thread(app_workflow.invoke, workflow_input)
+
+        response_text = workflow_result.get("response", "")
+        if not response_text and workflow_result.get("messages"):
+            last_msg = workflow_result["messages"][-1]
+            response_text = str(getattr(last_msg, "content", "") or "")
 
         # Store important semantic memory
         important_memory = f"""
