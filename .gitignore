@@ -53,19 +53,34 @@ chroma_db/
 research_db/
 agent_memory_db/
 
-# SQLite
+# SQLite & Persistent Runtime Stores (Phase 6)
 *.sqlite3
+*.db
+*.db-wal
+*.db-shm
+backend/data/
+backend/chroma_db/
+backend/research_db/
+backend/agent_memory_db/
 
 # Temporary Audio Files
 *.wav
 *.mp3
 
-# Uploaded Files
+# Uploaded Files & PDFs
 uploaded_resume.pdf
 uploaded_document.pdf
+backend/uploads/
+*.pdf
 
 # Environment Variables
 .env
+.env.*
+!.env.example
+**/user_profile.json
+
+# Logs
+*.log
 
 # VSCode
 .vscode/
