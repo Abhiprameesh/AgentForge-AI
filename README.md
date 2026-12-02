@@ -61,7 +61,13 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 ### 🔌 Model Context Protocol (MCP) & Autonomous Tools
 *   **FastMCP / Python MCP SDK:** Decoupled, standards-compliant tool server exposing validated tools with typed Pydantic schemas.
 *   **MCPClientManager:** Dynamic tool discovery client supporting direct in-process, stdio subprocess, and SSE transports.
-*   **LangGraph ToolNode:** Native tool execution node dynamically routing tool calls back to calling specialist agents.
+*   **Policy-Enforced Tool Node:** Custom LangGraph `secure_tool_node` routing all tool invocations through the centralized Security PolicyEngine.
+
+### 🛡️ Security & Guardrail Layer (`backend/security/`)
+*   **PolicyEngine (`policy_engine.py`):** Default-deny runtime authorization enforcing agent-to-tool permissions right before execution.
+*   **Pydantic v2 Validators (`validators.py`):** Strict input/output schemas (`extra="forbid"`), timezone validation, URL/SSRF checks, output sanitization, and `FilesystemGuard`.
+*   **Rate Limiter (`rate_limiter.py`):** Thread-safe, sliding-window per-tool, per-agent, per-session, and loop-detection limits.
+*   **Audit Logger (`audit_logger.py`):** Structured JSON security event logging with automatic secret/API-key redaction.
 
 ### 🧠 Agentic Orchestration & AI
 *   **LangGraph:** Stateful agent orchestration framework for multi-agent loops and conditional routing.
@@ -170,11 +176,18 @@ AgentForge-AI/
 │   ├── .env.example          # Template for environment variables
 │   ├── main.py               # FastAPI server entry point & lifespan lifecycle
 │   ├── mcp_server.py         # Official FastMCP Server exposing 6 tools
-│   ├── mcp_client.py         # Dynamic MCP Client Manager & tool wrappers
-│   ├── workflow.py           # LangGraph autonomous tool loop & conditional graph
+│   ├── mcp_client.py         # Dynamic MCP Client Manager & policy-wrapped tools
+│   ├── workflow.py           # LangGraph autonomous tool loop & secure_tool_node
 │   ├── agent.py              # Multi-provider LLM client with native tool calling
-│   ├── tools.py              # Native file tools (PDF extraction)
-│   ├── research_agent.py     # SentenceTransformer + PDF parsing pipeline
+│   ├── tools.py              # Security-guarded resume PDF extraction tools
+│   ├── research_agent.py     # SentenceTransformer + guarded PDF RAG pipeline
+│   ├── security/             # Centralized Security & Guardrails Layer (Phase 2)
+│   │   ├── __init__.py       # Security package exports
+│   │   ├── policy_engine.py  # Default-deny authorization & execution control
+│   │   ├── validators.py     # Pydantic I/O schemas, URL & filesystem guards
+│   │   ├── rate_limiter.py   # Configurable sliding-window & loop rate limiter
+│   │   └── audit_logger.py   # Structured security audit logging & secret redaction
+│   ├── uploads/              # Designated upload workspace for PDF ingestion
 │   ├── memory.py             # Chat history structure
 │   ├── profile_memory.py     # Persistent candidate profile management
 │   ├── vector_memory.py      # ChromaDB global conversation memory
@@ -195,7 +208,8 @@ AgentForge-AI/
 │   └── app.py                # Chat interface & audio recording client
 │
 ├── tests/                    # Comprehensive Test Suite
-│   └── test_phase1_mcp.py    # 15 Phase 1 verification tests (all passing)
+│   ├── test_phase1_mcp.py    # 15 Phase 1 MCP & workflow verification tests
+│   └── test_phase2_security.py # 21 Phase 2 security & guardrail tests
 │
 ├── requirements.txt          # Python dependencies
 └── README.md                 # Project documentation
@@ -269,11 +283,63 @@ python backend/mcp_server.py
 *(Runs the FastMCP tool server over stdio for external MCP clients or inspector)*
 
 ### 5. Running Verification Tests
-Execute the comprehensive Phase 1 test suite verifying MCP tools, LLM tool-calling, LangGraph conditional loop, and memory preservation:
+Execute both the Phase 2 security suite and Phase 1 MCP integration tests:
 ```bash
+pytest tests/test_phase2_security.py -v
 pytest tests/test_phase1_mcp.py -v
 ```
-*(All 15 verification tests covering server, client, tools, routing, guardrails, and memory pass cleanly)*
+*(Verifies all authorization policies, input/output schemas, rate limits, filesystem containment, secret redaction, audit logs, and MCP workflow functionality)*
+
+---
+
+## 🛡️ Security Architecture & Guardrails (Phase 2)
+
+Every MCP tool invocation and document ingestion path passes through the centralized **`backend/security/`** enforcement layer (`PolicyEngine`), ensuring security decisions are enforced in code rather than relying solely on LLM prompts or tool discovery filtering.
+
+### 1. Execution Flow
+1. **Authorization (`PolicyEngine.authorize`):** Default-deny check verifying `(agent_name, tool_name)` against the explicit permission matrix right before execution. Unknown agents and unknown tools are rejected even if manually injected into `AgentState`.
+2. **Input Validation (`validate_tool_input`):** Strict Pydantic v2 schemas (`ConfigDict(extra="forbid")`) reject unexpected keys, malformed types (including booleans for integers), invalid IANA timezones, oversized queries (`>500` chars), and unsafe URL schemes (`file://`, `ftp://`, `javascript:`, private/loopback IPs).
+3. **Rate Limiting (`RateLimiter.check_and_consume`):** Enforces per-tool, per-agent, per-session, and identical-call loop caps before invoking the tool implementation.
+4. **Output Sanitization (`sanitize_and_validate_output`):** Validates returned payloads against tool output schemas, filters unsafe URLs, enforces maximum serialized character caps (`MAX_TOOL_OUTPUT_CHARS`, default `8000`), marks external/RAG results with `untrusted_content: true`, and redacts API keys/tokens (`GROQ_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_API_KEY`, etc.).
+5. **Security Audit Logging (`SecurityAuditLogger`):** Emits structured JSON audit records (`timestamp`, `request_id`, `session_id`, `agent_name`, `tool_name`, `authorization_result`, `execution_status`, `failure_category`, `duration_ms`) with sensitive data and resume text redacted.
+
+### 2. Agent-Tool Permission Matrix
+
+| Tool Name | Career Agent | Research Agent | Interview Agent | Resume Agent | Unknown Agent |
+|---|:---:|:---:|:---:|:---:|:---:|
+| `web_search` | Allowed | Allowed | Denied | Allowed | Denied |
+| `get_current_time` | Allowed | Allowed | Allowed | Denied | Denied |
+| `motivational_quote` | Allowed | Denied | Allowed | Denied | Denied |
+| `resume_tip` | Allowed | Denied | Denied | Allowed | Denied |
+| `generate_ml_interview_question` | Allowed | Denied | Allowed | Denied | Denied |
+| `query_research_papers` | Denied | Allowed | Denied | Denied | Denied |
+| *Unknown / Arbitrary Tools* | Denied | Denied | Denied | Denied | Denied |
+
+### 3. Rate-Limiting Configuration
+All rate limits are configurable via environment variables in `backend/.env`:
+
+| Environment Variable | Default | Description |
+|---|---|---|
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding window duration in seconds |
+| `RATE_LIMIT_TOOL_WEB_SEARCH` | `5` | Max `web_search` calls per session/window |
+| `RATE_LIMIT_TOOL_QUERY_RESEARCH_PAPERS` | `10` | Max `query_research_papers` calls per session/window |
+| `RATE_LIMIT_TOOL_GET_CURRENT_TIME` | `15` | Max `get_current_time` calls per session/window |
+| `RATE_LIMIT_TOOL_MOTIVATIONAL_QUOTE` | `10` | Max `motivational_quote` calls per session/window |
+| `RATE_LIMIT_TOOL_RESUME_TIP` | `10` | Max `resume_tip` calls per session/window |
+| `RATE_LIMIT_TOOL_GENERATE_ML_INTERVIEW_QUESTION` | `10` | Max `generate_ml_interview_question` calls per session/window |
+| `RATE_LIMIT_AGENT_MAX` | `20` | Max total tool calls per agent per session/window |
+| `RATE_LIMIT_SESSION_MAX` | `25` | Max total tool calls per session/window |
+| `RATE_LIMIT_MAX_IDENTICAL_CALLS` | `3` | Loop protection: max identical `(tool, args)` calls per window |
+
+### 4. Filesystem Security
+*   **Designated Workspace:** Uploaded PDFs are confined strictly to `backend/uploads/` (overridable via `AGENTFORGE_UPLOAD_DIR`).
+*   **Containment & Validation:** Enforces canonical path resolution (`os.path.realpath`), explicit `..` traversal rejection, symlink containment checks, `.pdf`-only extension rules, `%PDF-` magic-byte header verification, and a `10 MB` default upload cap (`MAX_UPLOAD_SIZE_MB`).
+*   **No MCP Filesystem Exposure:** `analyze_resume` and PDF helpers are never exposed as MCP tools.
+
+### 5. Known Security Limitations
+*   **In-Memory Rate Limiting:** Rate-limit buckets are maintained in process memory (`threading.Lock` + `deque`). Counters reset on server restart and are not shared across multiple Uvicorn worker processes or distributed instances.
+*   **Prompt-Injection Boundaries:** Web search results and retrieved research paper chunks are sanitized, truncated, and tagged as untrusted reference data (`untrusted_content: true`), but text framing alone does not guarantee complete immunity against sophisticated prompt-injection payloads.
+*   **Single-Node Session Identity:** Session identifiers are client-supplied (`session_id`) until full authentication is introduced in a later hardening phase.
 
 ---
 

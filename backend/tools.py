@@ -1,12 +1,22 @@
-from langchain_core.tools import tool
 import datetime
-from tavily import TavilyClient
-from dotenv import load_dotenv
 import os
-from pypdf import PdfReader
+import sys
 
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+from dotenv import load_dotenv
+from langchain_core.tools import tool
+from pypdf import PdfReader
+from tavily import TavilyClient
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
+
+load_dotenv(os.path.join(current_dir, ".env"))
 load_dotenv()
+
+from security.audit_logger import redact_sensitive_text
+from security.policy_engine import policy_engine
+from security.validators import FilesystemSecurityError, sanitize_untrusted_text, validate_external_url
 
 tavily_api_key = os.getenv("TAVILY_API_KEY")
 try:
@@ -18,13 +28,18 @@ except Exception:
 @tool
 def analyze_resume(file_path: str) -> str:
     """
-    Analyze a resume PDF and provide improvement suggestions.
+    Analyze a resume PDF inside the approved upload workspace and extract text safely.
     """
     try:
-        if not file_path or not os.path.exists(file_path):
-            return "File not found."
+        safe_path = policy_engine.validate_file_access(
+            file_path,
+            operation="analyze_resume",
+            agent_name="resume",
+            require_exists=True,
+            check_pdf_signature=True,
+        )
 
-        reader = PdfReader(file_path)
+        reader = PdfReader(safe_path)
         resume_text = ""
 
         for page in reader.pages:
@@ -34,8 +49,11 @@ def analyze_resume(file_path: str) -> str:
 
         return resume_text.strip()
 
+    except FilesystemSecurityError as fse:
+        return f"Error: {str(fse)}"
     except Exception as e:
-        return f"Resume analysis error: {str(e)}"
+        return f"Resume analysis error: {redact_sensitive_text(e)}"
+
 
 @tool
 def web_search(query: str) -> str:
@@ -43,36 +61,51 @@ def web_search(query: str) -> str:
     if not tavily:
         return "Tavily search is not available. Please verify TAVILY_API_KEY in backend/.env."
 
-    response = tavily.search(
-        query=query,
-        search_depth="basic",
-        max_results=3
-    )
+    clean_query = str(query or "").strip()[:500]
+    if not clean_query:
+        return "Error: Search query must not be empty."
 
-    results = []
-
-    for result in response["results"]:
-        results.append(
-            f"Title: {result['title']}\n"
-            f"Content: {result['content']}\n"
+    try:
+        response = tavily.search(
+            query=clean_query,
+            search_depth="basic",
+            max_results=3
         )
 
-    return "\n".join(results)
+        results = []
+        for result in response.get("results", []):
+            url = str(result.get("url", ""))
+            if url:
+                ok, _ = validate_external_url(url)
+                if not ok:
+                    continue
+            results.append(
+                f"Title: {sanitize_untrusted_text(result.get('title', 'Untitled'), 200)}\n"
+                f"Content: {sanitize_untrusted_text(result.get('content', ''), 1500)}\n"
+            )
+
+        return "\n".join(results)
+    except Exception as e:
+        return f"Search error: {redact_sensitive_text(e)}"
+
 
 @tool
 def get_current_time() -> str:
     """Returns current date and time."""
     return str(datetime.datetime.now())
 
+
 @tool
 def motivational_quote() -> str:
     """Returns motivational quote."""
     return "Success comes from consistency and discipline."
 
+
 @tool
 def resume_tip() -> str:
     """Returns a resume improvement tip."""
     return "Use action verbs and measurable achievements."
+
 
 @tool
 def generate_ml_interview_question() -> str:

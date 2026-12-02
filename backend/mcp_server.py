@@ -3,10 +3,11 @@ AgentForge AI - Model Context Protocol (MCP) Server
 Exposes curated, safe, and structured utility tools via the official MCP SDK.
 """
 
+import datetime
 import os
 import sys
-import datetime
-from typing import Dict, Any
+from typing import Any, Dict
+import zoneinfo
 from dotenv import load_dotenv
 
 # Ensure backend directory is in python path
@@ -17,6 +18,14 @@ if current_dir not in sys.path:
 load_dotenv(os.path.join(current_dir, ".env"))
 load_dotenv()
 
+from security.audit_logger import redact_sensitive_text
+from security.validators import (
+    _UNTRUSTED_DATA_NOTICE,
+    sanitize_untrusted_text,
+    validate_external_url,
+    validate_tool_input,
+)
+
 # Official MCP SDK import with compatibility fallback across mcp versions
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -26,8 +35,9 @@ except (ImportError, ModuleNotFoundError):
 # Initialize FastMCP Server instance
 mcp = FastMCP("AgentForge-Tools")
 
-# Lazy-loaded / Safe Tavily client initialization
+
 def _get_tavily_client():
+    """Lazy-loaded Tavily client initialization."""
     api_key = os.getenv("TAVILY_API_KEY")
     if not api_key:
         return None
@@ -35,7 +45,7 @@ def _get_tavily_client():
         from tavily import TavilyClient
         return TavilyClient(api_key=api_key)
     except Exception as e:
-        print(f"Warning: Failed to initialize TavilyClient: {e}", file=sys.stderr)
+        print(f"Warning: Failed to initialize TavilyClient: {redact_sensitive_text(e)}", file=sys.stderr)
         return None
 
 
@@ -45,48 +55,79 @@ def _get_tavily_client():
     description="Search the live web for up-to-date AI/ML research, industry news, frameworks, or technical documentation using Tavily."
 )
 def web_search(query: str, max_results: int = 3) -> Dict[str, Any]:
-    """Execute live web search with input validation and structured results."""
-    clean_query = str(query or "").strip()
-    if not clean_query:
+    """Execute live web search with input validation, URL checks, and sanitized results."""
+    valid, validated, err_msg = validate_tool_input("web_search", {"query": query, "max_results": max_results})
+    if not valid:
         return {
             "status": "error",
-            "error": "Query parameter must not be empty.",
-            "results": []
+            "error": err_msg or "Invalid web search parameters.",
+            "results": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
+
+    clean_query = validated["query"]
+    safe_max = validated["max_results"]
 
     tavily = _get_tavily_client()
     if not tavily:
         return {
             "status": "unavailable",
             "message": "Tavily web search is not configured or TAVILY_API_KEY is missing.",
-            "results": []
+            "results": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
 
     try:
         response = tavily.search(
             query=clean_query,
             search_depth="basic",
-            max_results=max(1, min(max_results, 5))
+            max_results=safe_max,
         )
+        if not isinstance(response, dict):
+            return {
+                "status": "error",
+                "error": "Malformed response received from search provider.",
+                "results": [],
+                "untrusted_content": True,
+                "security_note": _UNTRUSTED_DATA_NOTICE,
+            }
+
         formatted_results = []
-        for r in response.get("results", []):
+        raw_results = response.get("results", [])
+        if not isinstance(raw_results, list):
+            raw_results = []
+
+        for r in raw_results[:safe_max]:
+            if not isinstance(r, dict):
+                continue
+            url = str(r.get("url", ""))
+            if url:
+                url_ok, _ = validate_external_url(url)
+                if not url_ok:
+                    continue
             formatted_results.append({
-                "title": r.get("title", "Untitled"),
-                "url": r.get("url", ""),
-                "content": r.get("content", "")
+                "title": sanitize_untrusted_text(r.get("title", "Untitled"), max_chars=300),
+                "url": url[:2048],
+                "content": sanitize_untrusted_text(r.get("content", ""), max_chars=2000),
             })
 
         return {
             "status": "success",
             "query": clean_query,
             "count": len(formatted_results),
-            "results": formatted_results
+            "results": formatted_results,
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
     except Exception as e:
         return {
             "status": "error",
-            "error": f"Search execution failed: {str(e)}",
-            "results": []
+            "error": f"Search execution failed: {redact_sensitive_text(e)}",
+            "results": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
 
 
@@ -96,15 +137,35 @@ def web_search(query: str, max_results: int = 3) -> Dict[str, Any]:
     description="Retrieve the current system date and time, day of the week, and ISO-8601 timestamp."
 )
 def get_current_time(timezone: str = "local") -> Dict[str, Any]:
-    """Return structured date and time information."""
-    now = datetime.datetime.now()
-    return {
-        "status": "success",
-        "current_time": now.strftime("%Y-%m-%d %H:%M:%S"),
-        "iso": now.isoformat(),
-        "day_of_week": now.strftime("%A"),
-        "timezone": timezone
-    }
+    """Return structured date and time information for 'local', 'UTC', or valid IANA timezones."""
+    valid, validated, err_msg = validate_tool_input("get_current_time", {"timezone": timezone})
+    if not valid:
+        return {
+            "status": "error",
+            "error": err_msg or "Invalid timezone parameter.",
+        }
+
+    tz_name = validated["timezone"]
+    try:
+        if tz_name == "local":
+            now = datetime.datetime.now().astimezone()
+        elif tz_name == "UTC":
+            now = datetime.datetime.now(datetime.timezone.utc)
+        else:
+            now = datetime.datetime.now(zoneinfo.ZoneInfo(tz_name))
+
+        return {
+            "status": "success",
+            "current_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "iso": now.isoformat(),
+            "day_of_week": now.strftime("%A"),
+            "timezone": tz_name,
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "error": f"Failed to resolve timezone '{tz_name}': {redact_sensitive_text(e)}",
+        }
 
 
 # 3. MOTIVATIONAL QUOTE TOOL
@@ -128,12 +189,13 @@ def motivational_quote(category: str = "general") -> Dict[str, Any]:
             "author": "Jim Rohn"
         }
     }
-    selected = quotes.get(category.lower(), quotes["general"])
+    safe_cat = str(category or "general").strip().lower()
+    selected = quotes.get(safe_cat, quotes["general"])
     return {
         "status": "success",
-        "category": category,
+        "category": safe_cat if safe_cat in quotes else str(category),
         "quote": selected["quote"],
-        "author": selected["author"]
+        "author": selected["author"],
     }
 
 
@@ -158,12 +220,13 @@ def resume_tip(category: str = "general") -> Dict[str, Any]:
             "example": "Detail how agents communicate, concurrency management, and latency benchmarks."
         }
     }
-    selected = tips.get(category.lower(), tips["general"])
+    safe_cat = str(category or "general").strip().lower()
+    selected = tips.get(safe_cat, tips["general"])
     return {
         "status": "success",
-        "category": category,
+        "category": safe_cat if safe_cat in tips else str(category),
         "tip": selected["tip"],
-        "example": selected["example"]
+        "example": selected["example"],
     }
 
 
@@ -191,14 +254,16 @@ def generate_ml_interview_question(topic: str = "general", difficulty: str = "me
             "hint": "Dense captures semantic meaning; sparse captures exact keyword and acronym matches. Hybrid balances both."
         }
     }
-    selected = questions.get(topic.lower(), questions["general"])
+    safe_topic = str(topic or "general").strip().lower()
+    safe_diff = str(difficulty or "medium").strip().lower()
+    selected = questions.get(safe_topic, questions["general"])
     return {
         "status": "success",
-        "topic": topic,
-        "difficulty": difficulty,
+        "topic": safe_topic if safe_topic in questions else str(topic),
+        "difficulty": safe_diff,
         "question": selected["question"],
         "concept": selected["concept"],
-        "hint": selected["hint"]
+        "hint": selected["hint"],
     }
 
 
@@ -209,28 +274,38 @@ def generate_ml_interview_question(topic: str = "general", difficulty: str = "me
 )
 def query_research_papers(query: str, top_k: int = 3) -> Dict[str, Any]:
     """Query research_db vector store safely."""
-    clean_query = str(query or "").strip()
-    if not clean_query:
+    valid, validated, err_msg = validate_tool_input("query_research_papers", {"query": query, "top_k": top_k})
+    if not valid:
         return {
             "status": "error",
-            "error": "Query parameter must not be empty.",
-            "chunks": []
+            "error": err_msg or "Query parameter is invalid.",
+            "chunks": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
+
+    clean_query = validated["query"]
+    safe_k = validated["top_k"]
 
     try:
         from research_agent import retrieve_research_context
-        chunks = retrieve_research_context(clean_query, n_results=max(1, min(top_k, 5)))
+        raw_chunks = retrieve_research_context(clean_query, n_results=safe_k)
+        chunks = [sanitize_untrusted_text(c, max_chars=2000) for c in (raw_chunks or [])]
         return {
             "status": "success",
             "query": clean_query,
             "count": len(chunks),
-            "chunks": chunks
+            "chunks": chunks,
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
     except Exception as e:
         return {
             "status": "error",
-            "error": f"Failed to retrieve research context: {str(e)}",
-            "chunks": []
+            "error": f"Failed to retrieve research context: {redact_sensitive_text(e)}",
+            "chunks": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
         }
 
 
@@ -251,7 +326,7 @@ def execute_tool(name: str, arguments: Dict[str, Any] = None) -> Dict[str, Any]:
     if not tool_func:
         return {
             "status": "error",
-            "error": f"Unknown tool '{name}'."
+            "error": f"Unknown tool '{redact_sensitive_text(name)}'."
         }
     args = arguments or {}
     try:
@@ -259,7 +334,7 @@ def execute_tool(name: str, arguments: Dict[str, Any] = None) -> Dict[str, Any]:
     except Exception as e:
         return {
             "status": "error",
-            "error": f"Tool execution failed: {str(e)}"
+            "error": f"Tool execution failed: {redact_sensitive_text(e)}"
         }
 
 

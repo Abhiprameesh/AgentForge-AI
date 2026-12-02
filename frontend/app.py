@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import os
+import uuid
 from datetime import datetime
 import base64
 from audio_recorder_streamlit import audio_recorder
@@ -39,6 +40,9 @@ if "selected_agent" not in st.session_state:
 
 if "retrieved_chunks" not in st.session_state:
     st.session_state.retrieved_chunks = []
+
+if "session_id" not in st.session_state:
+    st.session_state.session_id = str(uuid.uuid4())[:12]
 
 # SIDEBAR
 with st.sidebar:
@@ -191,28 +195,36 @@ if user_input or audio_bytes:
     payload = {
         "message": user_input,
         "doc_type": doc_type,
-        "audio_data": audio_data_b64
+        "audio_data": audio_data_b64,
+        "session_id": st.session_state.session_id,
     }
 
-    # SAVE UPLOADED FILE
+    # SAVE UPLOADED FILE INSIDE DESIGNATED UPLOAD WORKSPACE (backend/uploads)
     if uploaded_file is not None:
-
-        save_path = os.path.abspath(
-            os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "backend",
-                "uploaded_document.pdf"
+        raw_bytes = uploaded_file.getbuffer()
+        max_bytes = 10 * 1024 * 1024
+        if len(raw_bytes) > max_bytes:
+            st.error("⚠️ Uploaded PDF exceeds the 10 MB security limit.")
+        else:
+            upload_dir = os.path.abspath(
+                os.path.join(
+                    os.path.dirname(__file__),
+                    "..",
+                    "backend",
+                    "uploads",
+                )
             )
-        )
+            os.makedirs(upload_dir, exist_ok=True)
+            safe_name = os.path.basename(uploaded_file.name.replace("\\", "/"))
+            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in safe_name) or "uploaded_document.pdf"
+            if not safe_name.lower().endswith(".pdf"):
+                safe_name += ".pdf"
+            save_path = os.path.abspath(os.path.join(upload_dir, safe_name))
 
-        with open(save_path, "wb") as f:
+            with open(save_path, "wb") as f:
+                f.write(raw_bytes)
 
-            f.write(
-                uploaded_file.getbuffer()
-            )
-
-        payload["resume_path"] = save_path
+            payload["resume_path"] = save_path
 
     # BACKEND REQUEST
     spinner_msg = "🧠 Research Agent analyzing paper..." if doc_type == "Research Paper" else "📄 Resume Agent reviewing ATS score..."
