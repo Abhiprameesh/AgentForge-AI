@@ -52,7 +52,7 @@ class EvaluationConfig:
     enabled: bool = True
     use_llm_judge: bool = True
     max_refinements: int = 1
-    evaluator_timeout_seconds: float = 20.0
+    evaluator_timeout_seconds: float = 35.0
     evaluator_temperature: float = 0.0
     evaluator_model_override: Optional[str] = None
 
@@ -87,7 +87,7 @@ def get_evaluation_config() -> EvaluationConfig:
         enabled=_bool("EVALUATION_ENABLED", True),
         use_llm_judge=_bool("EVALUATION_LLM_JUDGE_ENABLED", True),
         max_refinements=_int("EVALUATION_MAX_REFINEMENTS", 1, lo=0, hi=3),
-        evaluator_timeout_seconds=_float("EVALUATION_TIMEOUT_SECONDS", 20.0),
+        evaluator_timeout_seconds=_float("EVALUATION_TIMEOUT_SECONDS", 35.0),
         evaluator_temperature=_float("EVALUATION_TEMPERATURE", 0.0, lo=0.0, hi=1.0),
         evaluator_model_override=(os.getenv("EVALUATION_MODEL") or "").strip() or None,
     )

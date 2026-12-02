@@ -276,11 +276,15 @@ class ApprovalPolicyEngine:
 
 
 _RESET_INTENT_RE = re.compile(
-    r"\b(?:reset|wipe|clear|erase|delete)\s+(?:all\s+)?(?:my\s+)?(?:memory|memories|profile|vector\s*db|chromadb|stored\s+data)\b",
+    r"\b(?:reset|wipe|clear|erase|delete)\s+"
+    r"(?:(?:all|of|the|my|our|your|current|existing|saved|stored|persistent|entire|full)\s+){0,5}"
+    r"(?:memory|memories|profile|vector\s*db|chromadb|data|user\s+data)\b",
     re.IGNORECASE,
 )
 _DELETE_DOC_INTENT_RE = re.compile(
-    r"\b(?:delete|remove|erase)\s+(?:my\s+)?(?:uploaded\s+)?(?:resume|paper|document|pdf)\b",
+    r"\b(?:delete|remove|erase)\s+"
+    r"(?:(?:all|of|the|my|our|your|current|existing|saved|stored|uploaded|previous)\s+){0,4}"
+    r"(?:resume|paper|document|pdf)s?\b",
     re.IGNORECASE,
 )
 
