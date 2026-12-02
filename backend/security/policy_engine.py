@@ -122,6 +122,19 @@ class PolicyEngine:
             reason="Authorized",
         )
 
+    @staticmethod
+    def _emit_trace_error(category: Optional[str], details: Any) -> None:
+        """Forward sanitized security/validation errors to active Langfuse trace if present."""
+        if not category:
+            return
+        try:
+            from observability.tracing import get_current_trace_context
+            trace_ctx = get_current_trace_context()
+            if trace_ctx is not None:
+                trace_ctx.record_error(category, details)
+        except Exception:
+            pass
+
     def _preflight_check(
         self,
         *,
@@ -148,6 +161,7 @@ class PolicyEngine:
                 duration_ms=0.0,
                 details=decision.reason,
             )
+            self._emit_trace_error(decision.failure_category, decision.reason)
             return False, None, {
                 "status": "error",
                 "error": decision.reason,
@@ -168,6 +182,7 @@ class PolicyEngine:
                 duration_ms=0.0,
                 details=safe_err,
             )
+            self._emit_trace_error("input_validation_error", safe_err)
             return False, None, {
                 "status": "error",
                 "error": safe_err,
@@ -193,6 +208,7 @@ class PolicyEngine:
                 duration_ms=0.0,
                 details=rl_result.message,
             )
+            self._emit_trace_error(failure_cat, rl_result.message)
             return False, None, {
                 "status": "error",
                 "error": rl_result.message,
@@ -285,24 +301,14 @@ class PolicyEngine:
         try:
             raw_output = target_fn(**validated_args)
         except Exception as exc:
-            duration_ms = (time.perf_counter() - start) * 1000.0
-            safe_msg = redact_sensitive_text(str(exc))
-            self.auditor.log_event(
-                agent_name=str(agent_name).strip().lower(),
+            return self._handle_execution_error(
+                agent_name=agent_name,
                 tool_name=tool_name,
-                authorization_result="ALLOW",
-                execution_status="EXECUTION_ERROR",
+                exc=exc,
+                start_time=start,
                 request_id=request_id,
                 session_id=session_id,
-                failure_category="tool_execution_exception",
-                duration_ms=duration_ms,
-                details=safe_msg,
             )
-            return {
-                "status": "error",
-                "error": f"Tool execution failed: {safe_msg}",
-                "failure_category": "tool_execution_exception",
-            }
 
         return self._finalize_result(
             agent_name=agent_name,
@@ -313,6 +319,38 @@ class PolicyEngine:
             request_id=request_id,
             max_output_chars=max_output_chars,
         )
+
+    def _handle_execution_error(
+        self,
+        *,
+        agent_name: str,
+        tool_name: str,
+        exc: Exception,
+        start_time: float,
+        request_id: str,
+        session_id: str,
+    ) -> Dict[str, Any]:
+        """Log, trace, and normalize a runtime tool exception while preserving resilient failure categories."""
+        duration_ms = (time.perf_counter() - start_time) * 1000.0
+        safe_msg = redact_sensitive_text(str(exc))
+        failure_cat = getattr(exc, "failure_category", None) or "tool_execution_exception"
+        self.auditor.log_event(
+            agent_name=str(agent_name).strip().lower(),
+            tool_name=tool_name,
+            authorization_result="ALLOW",
+            execution_status="EXECUTION_ERROR",
+            request_id=request_id,
+            session_id=session_id,
+            failure_category=failure_cat,
+            duration_ms=duration_ms,
+            details=safe_msg,
+        )
+        self._emit_trace_error(failure_cat, safe_msg)
+        return {
+            "status": "error",
+            "error": f"Tool execution failed: {safe_msg}",
+            "failure_category": failure_cat,
+        }
 
     async def aexecute_tool(
         self,
@@ -362,24 +400,14 @@ class PolicyEngine:
             else:
                 raw_output = target_fn(**validated_args)
         except Exception as exc:
-            duration_ms = (time.perf_counter() - start) * 1000.0
-            safe_msg = redact_sensitive_text(str(exc))
-            self.auditor.log_event(
-                agent_name=str(agent_name).strip().lower(),
+            return self._handle_execution_error(
+                agent_name=agent_name,
                 tool_name=tool_name,
-                authorization_result="ALLOW",
-                execution_status="EXECUTION_ERROR",
+                exc=exc,
+                start_time=start,
                 request_id=request_id,
                 session_id=session_id,
-                failure_category="tool_execution_exception",
-                duration_ms=duration_ms,
-                details=safe_msg,
             )
-            return {
-                "status": "error",
-                "error": f"Tool execution failed: {safe_msg}",
-                "failure_category": "tool_execution_exception",
-            }
 
         return self._finalize_result(
             agent_name=agent_name,
@@ -438,6 +466,7 @@ class PolicyEngine:
                 duration_ms=duration_ms,
                 details=str(fse),
             )
+            self._emit_trace_error("filesystem_security_violation", str(fse))
             raise
 
 

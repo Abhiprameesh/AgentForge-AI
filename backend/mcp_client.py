@@ -2,18 +2,24 @@
 AgentForge AI - Model Context Protocol (MCP) Client
 Connects to the MCP server, discovers tools dynamically, converts them to
 LangChain-compatible StructuredTools, manages connection lifecycles, and routes
-all tool invocations through the centralized Security PolicyEngine.
+all tool invocations through the centralized Security PolicyEngine + Resilience layer.
 """
 
 import asyncio
-import logging
 import os
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, create_model
 
+from logging_config import get_logger
+from observability.tracing import get_current_trace_context
+from resilience.circuit_breaker import circuit_breaker_registry
+from resilience.exceptions import CircuitBreakerOpenError, OperationTimeoutError, classify_failure_category
+from resilience.retry import aexecute_with_retry
+from resilience.timeout import get_timeout_config, run_async_with_timeout, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
 from security.policy_engine import AGENT_TOOL_PERMISSIONS, policy_engine
 from security.validators import (
@@ -26,13 +32,7 @@ from security.validators import (
     WebSearchInput,
 )
 
-# Setup logger
-logger = logging.getLogger("agentforge.mcp_client")
-if not logger.handlers:
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] [MCP-Client] %(message)s"))
-    logger.addHandler(handler)
-logger.setLevel(logging.INFO)
+logger = get_logger("mcp_client")
 
 # Mapping of agent names to authorized tools (sourced from centralized policy)
 AGENT_TOOL_MAPPING: Dict[str, List[str]] = {
@@ -82,7 +82,7 @@ def _json_schema_to_pydantic(model_name: str, schema: Dict[str, Any]):
 class MCPClientManager:
     """
     Manages connections to the MCP Server, discovers tools, wraps them as
-    LangChain StructuredTools, and enforces security policy checks on every call.
+    LangChain StructuredTools, and enforces security + resilience policies.
     """
 
     def __init__(self, transport: Optional[str] = None):
@@ -97,7 +97,7 @@ class MCPClientManager:
         self._is_initialized = False
 
     async def initialize(self) -> List[StructuredTool]:
-        """Initialize connection to MCP server and discover tools."""
+        """Initialize connection to MCP server with retry on remote transports and direct fallback."""
         if self._is_initialized and self.tools:
             return self.tools
 
@@ -107,9 +107,20 @@ class MCPClientManager:
             if self.transport == "direct":
                 self._initialize_direct()
             elif self.transport == "stdio":
-                await self._initialize_stdio()
+                await aexecute_with_retry(
+                    self._initialize_stdio,
+                    operation_name="mcp_stdio_connect",
+                    provider="mcp_remote",
+                )
             elif self.transport == "sse":
-                await self._initialize_sse()
+                breaker = circuit_breaker_registry.get("mcp_remote")
+                await breaker.acall(
+                    lambda: aexecute_with_retry(
+                        self._initialize_sse,
+                        operation_name="mcp_sse_connect",
+                        provider="mcp_remote",
+                    )
+                )
             else:
                 logger.warning(f"Unknown transport '{self.transport}', falling back to direct")
                 self._initialize_direct()
@@ -122,7 +133,13 @@ class MCPClientManager:
             return self.tools
 
         except Exception as e:
-            logger.error(f"Failed to initialize MCP client via {self.transport}: {redact_sensitive_text(e)}")
+            logger.error(
+                f"Failed to initialize MCP client via {self.transport}: {redact_sensitive_text(e)}",
+                extra={"failure_category": "mcp_connection_error"},
+            )
+            trace_ctx = get_current_trace_context()
+            if trace_ctx is not None:
+                trace_ctx.record_error("mcp_connection_error", e)
             if self.transport != "direct":
                 logger.info("Attempting fallback to direct in-process MCP server...")
                 try:
@@ -131,7 +148,10 @@ class MCPClientManager:
                     logger.info(f"Direct fallback succeeded: {len(self.tools)} tools loaded")
                     return self.tools
                 except Exception as ex:
-                    logger.error(f"Direct fallback also failed: {redact_sensitive_text(ex)}")
+                    logger.error(
+                        f"Direct fallback also failed: {redact_sensitive_text(ex)}",
+                        extra={"failure_category": "mcp_connection_error"},
+                    )
 
             self.tools = []
             return []
@@ -213,7 +233,6 @@ class MCPClientManager:
                 "description": default_desc,
                 "args_schema": args_schema,
             })
-            # Unscoped tools carry empty agent_name and are denied unless executed with an authorized agent
             converted_tools.append(
                 self._build_structured_tool(
                     name=name,
@@ -227,13 +246,14 @@ class MCPClientManager:
         self._is_initialized = True
 
     def _register_remote_tools(self, discovered_tools: Any, session: Any) -> List[StructuredTool]:
-        """Register tools discovered over stdio or SSE MCP ClientSession."""
+        """Register tools discovered over stdio or SSE MCP ClientSession with remote retry/circuit breaker."""
         import json
 
         self._raw_executors.clear()
         self._async_raw_executors.clear()
         self._tool_specs.clear()
         converted_tools = []
+        breaker = circuit_breaker_registry.get("mcp_remote")
 
         for t in discovered_tools:
             name = t.name
@@ -242,7 +262,7 @@ class MCPClientManager:
             args_schema = TOOL_SCHEMA_REGISTRY.get(name) or _json_schema_to_pydantic(name, schema)
 
             def make_remote_exec(t_name: str, sess: Any):
-                async def _remote_exec(**kwargs) -> Dict[str, Any]:
+                async def _remote_call(**kwargs) -> Dict[str, Any]:
                     res = await sess.call_tool(t_name, arguments=kwargs)
                     output_parts = [c.text for c in res.content if hasattr(c, "text")]
                     joined = "\n".join(output_parts) if output_parts else str(res)
@@ -251,6 +271,16 @@ class MCPClientManager:
                         return parsed if isinstance(parsed, dict) else {"status": "success", "data": parsed}
                     except Exception:
                         return {"status": "success", "message": joined}
+
+                async def _remote_exec(**kwargs) -> Dict[str, Any]:
+                    return await breaker.acall(
+                        lambda: aexecute_with_retry(
+                            _remote_call,
+                            operation_name=f"mcp_remote:{t_name}",
+                            provider="mcp_remote",
+                            **kwargs,
+                        )
+                    )
 
                 return _remote_exec
 
@@ -353,23 +383,89 @@ class MCPClientManager:
         arguments: Optional[Dict[str, Any]] = None,
         session_id: str = "default",
         request_id: str = "unknown",
+        timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Execute an MCP tool exclusively through the centralized PolicyEngine.
-        Denied, invalid, or rate-limited calls never reach the raw tool executor.
+        Execute an MCP tool exclusively through the centralized PolicyEngine
+        with configurable timeout and Langfuse tool-level observation.
+        Security denials, invalid inputs, and rate limits NEVER retry.
         """
         if not self._raw_executors:
             self._initialize_direct()
 
         raw_executor = self._raw_executors.get(tool_name)
-        return policy_engine.execute_tool(
-            agent_name=agent_name,
-            tool_name=tool_name,
-            arguments=arguments,
-            executor=raw_executor,
-            session_id=session_id,
-            request_id=request_id,
-        )
+        eff_timeout = timeout_seconds if timeout_seconds is not None else get_timeout_config().mcp_tool_timeout_seconds
+        trace_ctx = get_current_trace_context()
+        start = time.perf_counter()
+
+        def _guarded_executor(**valid_args):
+            return run_sync_with_timeout(
+                raw_executor,
+                eff_timeout,
+                operation_name=f"mcp_tool:{tool_name or 'unknown'}",
+                **valid_args,
+            )
+
+        executor_to_run = _guarded_executor if raw_executor is not None else None
+
+        def _invoke():
+            try:
+                return policy_engine.execute_tool(
+                    agent_name=agent_name,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    executor=executor_to_run,
+                    session_id=session_id,
+                    request_id=request_id,
+                )
+            except (OperationTimeoutError, CircuitBreakerOpenError) as res_err:
+                return {
+                    "status": "error",
+                    "error": redact_sensitive_text(res_err),
+                    "failure_category": res_err.failure_category,
+                }
+
+        if trace_ctx is None:
+            return _invoke()
+
+        with trace_ctx.observe(
+            f"mcp_tool:{tool_name or 'unknown'}",
+            as_type="tool",
+            metadata={
+                "tool_name": tool_name or "unknown",
+                "requesting_agent": agent_name or "unknown",
+                "request_id": request_id,
+            },
+        ) as span:
+            res = _invoke()
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            success = res.get("status") in ("success", "unavailable")
+            failure_cat = res.get("failure_category") or (None if success else "tool_execution_error")
+            trace_ctx.record_tool_execution(
+                tool_name=tool_name or "unknown",
+                agent_name=agent_name or "unknown",
+                duration_ms=duration_ms,
+                success=success,
+                failure_category=failure_cat,
+            )
+            if span is not None:
+                try:
+                    update_kwargs: Dict[str, Any] = {
+                        "metadata": {
+                            "tool_name": tool_name or "unknown",
+                            "requesting_agent": agent_name or "unknown",
+                            "status": res.get("status"),
+                            "duration_ms": duration_ms,
+                            "failure_category": failure_cat,
+                        }
+                    }
+                    if not success:
+                        update_kwargs["level"] = "ERROR"
+                        update_kwargs["status_message"] = redact_sensitive_text(res.get("error", "Tool error"))[:300]
+                    span.update(**update_kwargs)
+                except Exception:
+                    pass
+            return res
 
     async def acall_tool_secure(
         self,
@@ -379,20 +475,91 @@ class MCPClientManager:
         arguments: Optional[Dict[str, Any]] = None,
         session_id: str = "default",
         request_id: str = "unknown",
+        timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Async variant of policy-enforced MCP tool execution."""
+        """Async variant of policy-enforced MCP tool execution with cooperative timeout and telemetry."""
         if not self._raw_executors and not self._async_raw_executors:
             self._initialize_direct()
 
         raw_executor = self._async_raw_executors.get(tool_name) or self._raw_executors.get(tool_name)
-        return await policy_engine.aexecute_tool(
-            agent_name=agent_name,
-            tool_name=tool_name,
-            arguments=arguments,
-            executor=raw_executor,
-            session_id=session_id,
-            request_id=request_id,
-        )
+        eff_timeout = timeout_seconds if timeout_seconds is not None else get_timeout_config().mcp_tool_timeout_seconds
+        trace_ctx = get_current_trace_context()
+        start = time.perf_counter()
+
+        async def _guarded_async_executor(**valid_args):
+            if asyncio.iscoroutinefunction(raw_executor):
+                return await run_async_with_timeout(
+                    raw_executor(**valid_args),
+                    eff_timeout,
+                    operation_name=f"mcp_tool:{tool_name or 'unknown'}",
+                )
+            return run_sync_with_timeout(
+                raw_executor,
+                eff_timeout,
+                operation_name=f"mcp_tool:{tool_name or 'unknown'}",
+                **valid_args,
+            )
+
+        executor_to_run = _guarded_async_executor if raw_executor is not None else None
+
+        async def _invoke():
+            try:
+                return await policy_engine.aexecute_tool(
+                    agent_name=agent_name,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    executor=executor_to_run,
+                    session_id=session_id,
+                    request_id=request_id,
+                )
+            except (OperationTimeoutError, CircuitBreakerOpenError) as res_err:
+                return {
+                    "status": "error",
+                    "error": redact_sensitive_text(res_err),
+                    "failure_category": res_err.failure_category,
+                }
+
+        if trace_ctx is None:
+            return await _invoke()
+
+        with trace_ctx.observe(
+            f"mcp_tool:{tool_name or 'unknown'}",
+            as_type="tool",
+            metadata={
+                "tool_name": tool_name or "unknown",
+                "requesting_agent": agent_name or "unknown",
+                "request_id": request_id,
+            },
+        ) as span:
+            res = await _invoke()
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            success = res.get("status") in ("success", "unavailable")
+            failure_cat = res.get("failure_category") or (None if success else "tool_execution_error")
+            trace_ctx.record_tool_execution(
+                tool_name=tool_name or "unknown",
+                agent_name=agent_name or "unknown",
+                duration_ms=duration_ms,
+                success=success,
+                failure_category=failure_cat,
+            )
+            if span is not None:
+                try:
+                    update_kwargs: Dict[str, Any] = {
+                        "metadata": {
+                            "tool_name": tool_name or "unknown",
+                            "requesting_agent": agent_name or "unknown",
+                            "status": res.get("status"),
+                            "duration_ms": duration_ms,
+                            "failure_category": failure_cat,
+                        }
+                    }
+                    if not success:
+                        update_kwargs["level"] = "ERROR"
+                        update_kwargs["status_message"] = redact_sensitive_text(res.get("error", "Tool error"))[:300]
+                    span.update(**update_kwargs)
+                except Exception:
+                    pass
+            return res
 
     async def close(self):
         """Cleanly close MCP client session and transport."""
@@ -401,7 +568,10 @@ class MCPClientManager:
                 await self._exit_stack.aclose()
                 logger.info("MCP client session closed cleanly.")
             except Exception as e:
-                logger.warning(f"Error while closing MCP client session: {redact_sensitive_text(e)}")
+                logger.warning(
+                    f"Error while closing MCP client session: {redact_sensitive_text(e)}",
+                    extra={"failure_category": "mcp_close_error"},
+                )
             finally:
                 self._exit_stack = None
                 self._session = None

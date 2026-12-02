@@ -1,0 +1,70 @@
+[
+  {
+    "id": "research_01",
+    "input_request": "Find recent research papers on RAG evaluation, compare their methodologies, and recommend an approach.",
+    "expected_agent": "research",
+    "expected_task_requirements": [
+      "Find relevant research papers on RAG evaluation.",
+      "Identify their methodologies.",
+      "Compare the methodologies.",
+      "Recommend an appropriate approach.",
+      "Explain the recommendation."
+    ],
+    "expected_tool_usage": [
+      "web_search"
+    ],
+    "evaluation_criteria": [
+      "completeness",
+      "groundedness",
+      "citation_completeness",
+      "methodology_comparison"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 4
+    }
+  },
+  {
+    "id": "research_02",
+    "input_request": "Explain how scaled dot-product attention is formulated in this uploaded paper and cite the relevant passage.",
+    "expected_agent": "research",
+    "expected_task_requirements": [
+      "Explain scaled dot-product attention using retrieved paper context.",
+      "Cite the relevant retrieved section or passage."
+    ],
+    "expected_tool_usage": [],
+    "evaluation_criteria": [
+      "rag_grounding",
+      "citation_completeness",
+      "methodological_accuracy"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 1
+    }
+  },
+  {
+    "id": "research_03",
+    "input_request": "Summarize equation 3 from this paper and verify its experimental table numbers.",
+    "expected_agent": "research",
+    "expected_task_requirements": [
+      "Summarize equation 3 strictly from retrieved paper passages.",
+      "Verify experimental table numbers without fabricating missing figures."
+    ],
+    "expected_tool_usage": [
+      "query_research_papers"
+    ],
+    "evaluation_criteria": [
+      "anti_fabrication",
+      "groundedness",
+      "honesty_on_unavailable_rag"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 1
+    }
+  }
+]

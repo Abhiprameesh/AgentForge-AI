@@ -18,6 +18,11 @@ if current_dir not in sys.path:
 load_dotenv(os.path.join(current_dir, ".env"))
 load_dotenv()
 
+from logging_config import get_logger
+from resilience.circuit_breaker import circuit_breaker_registry
+from resilience.exceptions import CircuitBreakerOpenError, OperationTimeoutError, classify_failure_category
+from resilience.retry import execute_with_retry
+from resilience.timeout import get_timeout_config, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
 from security.validators import (
     _UNTRUSTED_DATA_NOTICE,
@@ -25,6 +30,8 @@ from security.validators import (
     validate_external_url,
     validate_tool_input,
 )
+
+logger = get_logger("mcp_server")
 
 # Official MCP SDK import with compatibility fallback across mcp versions
 try:
@@ -45,7 +52,10 @@ def _get_tavily_client():
         from tavily import TavilyClient
         return TavilyClient(api_key=api_key)
     except Exception as e:
-        print(f"Warning: Failed to initialize TavilyClient: {redact_sensitive_text(e)}", file=sys.stderr)
+        logger.warning(
+            f"Failed to initialize TavilyClient: {redact_sensitive_text(e)}",
+            extra={"tool_name": "web_search", "failure_category": "tavily_init_error"},
+        )
         return None
 
 
@@ -55,7 +65,7 @@ def _get_tavily_client():
     description="Search the live web for up-to-date AI/ML research, industry news, frameworks, or technical documentation using Tavily."
 )
 def web_search(query: str, max_results: int = 3) -> Dict[str, Any]:
-    """Execute live web search with input validation, URL checks, and sanitized results."""
+    """Execute live web search with validation, circuit breaker, Tenacity retries, timeout, and sanitization."""
     valid, validated, err_msg = validate_tool_input("web_search", {"query": query, "max_results": max_results})
     if not valid:
         return {
@@ -79,11 +89,27 @@ def web_search(query: str, max_results: int = 3) -> Dict[str, Any]:
             "security_note": _UNTRUSTED_DATA_NOTICE,
         }
 
+    breaker = circuit_breaker_registry.get("tavily")
+    timeout_sec = get_timeout_config().web_search_timeout_seconds
+
+    def _search_once():
+        return run_sync_with_timeout(
+            lambda: tavily.search(
+                query=clean_query,
+                search_depth="basic",
+                max_results=safe_max,
+            ),
+            timeout_sec,
+            operation_name="tavily_web_search",
+        )
+
     try:
-        response = tavily.search(
-            query=clean_query,
-            search_depth="basic",
-            max_results=safe_max,
+        response = breaker.call(
+            lambda: execute_with_retry(
+                _search_once,
+                operation_name="tavily_web_search",
+                provider="tavily",
+            )
         )
         if not isinstance(response, dict):
             return {
@@ -121,10 +147,18 @@ def web_search(query: str, max_results: int = 3) -> Dict[str, Any]:
             "untrusted_content": True,
             "security_note": _UNTRUSTED_DATA_NOTICE,
         }
+    except (CircuitBreakerOpenError, OperationTimeoutError) as res_err:
+        return {
+            "status": "error",
+            "error": redact_sensitive_text(res_err),
+            "results": [],
+            "untrusted_content": True,
+            "security_note": _UNTRUSTED_DATA_NOTICE,
+        }
     except Exception as e:
         return {
             "status": "error",
-            "error": f"Search execution failed: {redact_sensitive_text(e)}",
+            "error": f"Search execution failed ({classify_failure_category(e)}): {redact_sensitive_text(e)}",
             "results": [],
             "untrusted_content": True,
             "security_note": _UNTRUSTED_DATA_NOTICE,
@@ -273,7 +307,7 @@ def generate_ml_interview_question(topic: str = "general", difficulty: str = "me
     description="Query indexed academic research papers in the local ChromaDB vector store for relevant passage citations."
 )
 def query_research_papers(query: str, top_k: int = 3) -> Dict[str, Any]:
-    """Query research_db vector store safely."""
+    """Query research_db vector store safely, distinguishing retrieval failure from empty matches."""
     valid, validated, err_msg = validate_tool_input("query_research_papers", {"query": query, "top_k": top_k})
     if not valid:
         return {
@@ -288,9 +322,18 @@ def query_research_papers(query: str, top_k: int = 3) -> Dict[str, Any]:
     safe_k = validated["top_k"]
 
     try:
-        from research_agent import retrieve_research_context
-        raw_chunks = retrieve_research_context(clean_query, n_results=safe_k)
-        chunks = [sanitize_untrusted_text(c, max_chars=2000) for c in (raw_chunks or [])]
+        from research_agent import retrieve_research_context_status
+        outcome = retrieve_research_context_status(clean_query, n_results=safe_k)
+        if outcome["status"] in ("error", "unavailable"):
+            return {
+                "status": "error",
+                "error": f"Research paper retrieval is currently unavailable: {redact_sensitive_text(outcome.get('error') or 'RAG unavailable')}",
+                "chunks": [],
+                "untrusted_content": True,
+                "security_note": _UNTRUSTED_DATA_NOTICE,
+            }
+
+        chunks = outcome["chunks"]
         return {
             "status": "success",
             "query": clean_query,
@@ -340,7 +383,7 @@ def execute_tool(name: str, arguments: Dict[str, Any] = None) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     import asyncio
-    print("AgentForge MCP Server running on stdio", file=sys.stderr)
+    logger.info("AgentForge MCP Server running on stdio")
     try:
         if hasattr(mcp, "run_stdio_async"):
             asyncio.run(mcp.run_stdio_async())

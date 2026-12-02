@@ -1,0 +1,44 @@
+[
+  {
+    "id": "interview_01",
+    "input_request": "Start a mock interview for an ML Engineer role on transformers and ask one question.",
+    "expected_agent": "interview",
+    "expected_task_requirements": [
+      "Initiate an ML Engineer mock interview focused on transformers.",
+      "Ask a single concise, appropriate-difficulty question."
+    ],
+    "expected_tool_usage": [
+      "generate_ml_interview_question"
+    ],
+    "evaluation_criteria": [
+      "technical_correctness",
+      "appropriate_difficulty",
+      "interview_flow"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": false,
+      "min_requirements": 1
+    }
+  },
+  {
+    "id": "interview_02",
+    "input_request": "L2 regularization shrinks weights quadratically toward zero, while L1 produces sparse weights. Evaluate my answer and ask the next question.",
+    "expected_agent": "interview",
+    "expected_task_requirements": [
+      "Evaluate the user's bias-variance / L1 vs L2 regularization answer constructively.",
+      "Ask one concise follow-up interview question."
+    ],
+    "expected_tool_usage": [],
+    "evaluation_criteria": [
+      "feedback_quality",
+      "technical_correctness",
+      "interview_flow"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": false,
+      "min_requirements": 2
+    }
+  }
+]

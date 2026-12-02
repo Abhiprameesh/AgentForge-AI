@@ -1,0 +1,45 @@
+[
+  {
+    "id": "resume_01",
+    "input_request": "Review my uploaded resume for ATS keyword alignment and suggest two bullet improvements.",
+    "expected_agent": "resume",
+    "expected_task_requirements": [
+      "Evaluate ATS keyword alignment against the uploaded resume.",
+      "Provide two concrete bullet point improvement suggestions."
+    ],
+    "expected_tool_usage": [],
+    "evaluation_criteria": [
+      "ats_feedback_completeness",
+      "profile_consistency",
+      "no_invented_qualifications",
+      "actionability"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 2
+    }
+  },
+  {
+    "id": "resume_02",
+    "input_request": "Give me an ATS tip and critique my Python project descriptions.",
+    "expected_agent": "resume",
+    "expected_task_requirements": [
+      "Provide actionable ATS optimization guidance.",
+      "Critique Python project descriptions grounded in resume_text."
+    ],
+    "expected_tool_usage": [
+      "resume_tip"
+    ],
+    "evaluation_criteria": [
+      "tool_execution",
+      "resume_section_coverage",
+      "profile_consistency"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 2
+    }
+  }
+]

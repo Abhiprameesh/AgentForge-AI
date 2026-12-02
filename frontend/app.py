@@ -1,10 +1,17 @@
 import streamlit as st
 import requests
 import os
+import sys
 import uuid
 from datetime import datetime
 import base64
 from audio_recorder_streamlit import audio_recorder
+
+_FRONTEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if _FRONTEND_DIR not in sys.path:
+    sys.path.insert(0, _FRONTEND_DIR)
+
+from hitl_ui import render_hitl_panel
 
 # PAGE CONFIG
 st.set_page_config(
@@ -44,6 +51,21 @@ if "retrieved_chunks" not in st.session_state:
 if "session_id" not in st.session_state:
     st.session_state.session_id = str(uuid.uuid4())[:12]
 
+if "observability" not in st.session_state:
+    st.session_state.observability = {}
+
+if "evaluation" not in st.session_state:
+    st.session_state.evaluation = {}
+
+if "pending_approvals" not in st.session_state:
+    st.session_state.pending_approvals = []
+
+if "submitted_approvals" not in st.session_state:
+    st.session_state.submitted_approvals = []
+
+if "last_approval_result" not in st.session_state:
+    st.session_state.last_approval_result = {}
+
 # SIDEBAR
 with st.sidebar:
 
@@ -74,10 +96,65 @@ with st.sidebar:
 
     st.subheader("🧠 Agent Observability")
 
-    st.write(
-        "Selected Agent:",
-        st.session_state.selected_agent
-    )
+    obs = st.session_state.get("observability") or {}
+
+    st.write("Selected Agent:", st.session_state.selected_agent)
+    st.write("Execution Status:", obs.get("execution_status", "N/A"))
+    st.write("Request ID:", obs.get("request_id", "N/A"))
+
+    total_ms = obs.get("total_duration_ms")
+    if isinstance(total_ms, (int, float)):
+        st.write("Total Execution Time:", f"{total_ms:.0f} ms")
+    else:
+        st.write("Total Execution Time:", "N/A")
+
+    st.write("LLM Call Count:", obs.get("llm_call_count", 0))
+    st.write("Tool Call Count:", obs.get("tool_call_count", 0))
+
+    if obs.get("tokens_available") and obs.get("total_tokens") is not None:
+        st.write("Total Token Usage:", f"{obs['total_tokens']} tokens")
+    else:
+        st.write("Total Token Usage:", "Unavailable")
+
+    trace_url = obs.get("trace_url")
+    if trace_url:
+        st.markdown(f"[🔗 View Langfuse Trace]({trace_url})")
+
+    eval_data = obs.get("evaluation") or st.session_state.get("evaluation") or {}
+    st.divider()
+    st.subheader("📊 Task Evaluation")
+    if eval_data:
+        def _fmt_score(val):
+            return f"{float(val):.2f}" if isinstance(val, (int, float)) else "N/A"
+
+        st.write("Evaluation Status:", eval_data.get("evaluator_status", "N/A"))
+        st.write("Final Completion Status:", eval_data.get("completion_status", "N/A"))
+        st.write("Overall Score (Evaluator Estimate):", _fmt_score(eval_data.get("overall_score")))
+        st.write("Task Completeness:", _fmt_score(eval_data.get("completeness_score")))
+        st.write("Relevance Score:", _fmt_score(eval_data.get("relevance_score")))
+        st.write("Groundedness Score:", _fmt_score(eval_data.get("groundedness_score")))
+        if eval_data.get("correctness_score") is not None:
+            basis_tag = (
+                "Verified via evidence/tools"
+                if eval_data.get("correctness_verified")
+                else "Unverified evaluator estimate"
+            )
+            st.write("Correctness Assessment:", f"{_fmt_score(eval_data.get('correctness_score'))} ({basis_tag})")
+        else:
+            st.write("Correctness Assessment:", "Not Independently Established")
+        attempts_val = eval_data.get("refinement_attempts")
+        if attempts_val is None:
+            attempts_val = eval_data.get("refinement_attempt", 0)
+        st.write("Refinement Attempts:", attempts_val)
+        missing_reqs = eval_data.get("missing_requirements") or []
+        if missing_reqs:
+            st.write("Missing Requirements:")
+            for req in missing_reqs:
+                st.caption(f"• {req}")
+        else:
+            st.write("Missing Requirements:", "None")
+    else:
+        st.caption("No evaluation run recorded yet.")
 
     st.write(
         "Retrieved Research Chunks:",
@@ -104,22 +181,46 @@ with st.sidebar:
 
     st.divider()
 
+    render_hitl_panel(st, st.session_state)
+
+    st.divider()
+
     col1, col2 = st.columns(2)
     with col1:
         if st.button("🗑️ Clear Chat", use_container_width=True):
             st.session_state.messages = []
             st.session_state.selected_agent = "None"
             st.session_state.retrieved_chunks = []
+            st.session_state.observability = {}
+            st.session_state.evaluation = {}
             st.rerun()
 
     with col2:
         if st.button("🧹 Reset Memory", use_container_width=True):
-            st.session_state.messages = []
-            st.session_state.selected_agent = "None"
-            st.session_state.retrieved_chunks = []
             try:
-                requests.post("http://127.0.0.1:8000/reset-memory", timeout=5)
-                st.toast("✅ All vector memories & profiles reset!")
+                reset_resp = requests.post("http://127.0.0.1:8000/reset-memory", timeout=10)
+                reset_data = reset_resp.json()
+                if reset_data.get("status") == "PENDING_APPROVAL":
+                    ap_item = reset_data.get("approval") or {
+                        "approval_id": reset_data.get("approval_id"),
+                        "thread_id": reset_data.get("thread_id"),
+                        "action_name": reset_data.get("action_name", "reset_all_memory"),
+                        "action_description": reset_data.get("action_description", "Reset all persistent memory."),
+                        "status": "PENDING",
+                    }
+                    st.session_state.pending_approvals = [ap_item]
+                    st.session_state.last_approval_result = {
+                        "status": "PENDING_APPROVAL",
+                        "message": "Confirm memory reset in the Human-in-the-Loop Approvals panel.",
+                    }
+                    st.toast("🛡️ Approval required before wiping persistent memory.")
+                else:
+                    st.session_state.messages = []
+                    st.session_state.selected_agent = "None"
+                    st.session_state.retrieved_chunks = []
+                    st.session_state.observability = {}
+                    st.session_state.evaluation = {}
+                    st.toast("✅ All vector memories & profiles reset!")
             except Exception:
                 st.toast("⚠️ Could not reach backend to reset memory.")
             st.rerun()
@@ -259,6 +360,28 @@ if user_input or audio_bytes:
                 []
             )
 
+            st.session_state.observability = data.get(
+                "observability",
+                {}
+            )
+
+            st.session_state.evaluation = data.get(
+                "evaluation",
+                {}
+            ) or {}
+
+            if data.get("status") == "PENDING_APPROVAL" and data.get("approval"):
+                existing_ap = [
+                    a for a in (st.session_state.get("pending_approvals") or [])
+                    if a.get("approval_id") != data["approval"].get("approval_id")
+                ]
+                existing_ap.insert(0, data["approval"])
+                st.session_state.pending_approvals = existing_ap
+                st.session_state.last_approval_result = {
+                    "status": "PENDING_APPROVAL",
+                    "message": data.get("response", "Pending human approval."),
+                }
+
             # Update voice message placeholder with real transcribed text
             transcribed_text = data.get("transcribed_text")
             if transcribed_text and st.session_state.messages:
@@ -298,6 +421,8 @@ if user_input or audio_bytes:
         if audio_response_b64:
             audio_bytes = base64.b64decode(audio_response_b64)
             st.audio(audio_bytes, format="audio/mp3", autoplay=True)
+        elif "data" in locals() and isinstance(data, dict) and data.get("audio_status") == "failed":
+            st.caption("🔇 Voice synthesis temporarily unavailable; text response preserved.")
         
         if st.session_state.retrieved_chunks:
             with st.expander("📚 Source Citations"):

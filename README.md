@@ -69,6 +69,26 @@ AgentForge-AI leverages a modern, async-first AI engineering stack:
 *   **Rate Limiter (`rate_limiter.py`):** Thread-safe, sliding-window per-tool, per-agent, per-session, and loop-detection limits.
 *   **Audit Logger (`audit_logger.py`):** Structured JSON security event logging with automatic secret/API-key redaction.
 
+### 📈 Observability & Tracing Layer (`backend/observability/`)
+*   **Langfuse SDK v5 (`langfuse_client.py`):** OpenTelemetry-native singleton client supporting Langfuse Cloud and self-hosted deployments with fail-open degradation.
+*   **Request & Graph Tracing (`tracing.py`):** One root trace per `/chat` request correlating LangGraph `CallbackHandler` spans, router/specialist latencies, MCP tools, RAG retrieval, token usage, cost provenance, and sanitized errors.
+*   **Privacy Masking:** Metadata-only tracing by default (`LANGFUSE_CAPTURE_CONTENT=false`), blocking resume text, PDFs, audio bytes, and API secrets from telemetry exports.
+
+### 🔄 Resilience, Logging & Shared Resources (Phase 4)
+*   **Centralized Resilience (`backend/resilience/`):** Tenacity exponential-backoff retries with jitter, strict operation timeouts (`asyncio.wait_for` + deadline budgets), and per-service circuit breakers (`groq`, `gemini`, `tavily`, `mcp_remote`, `edge_tts`).
+*   **Automatic LLM Fallback:** `ResilientChatModel` seamlessly fails over from Groq to Gemini on outages, rate limits, timeouts, or open circuits without nested SDK retry multiplication (`max_retries=0`).
+*   **Structured JSON Logging (`logging_config.py`) & Shared Embeddings (`embedding_service.py`):** Correlated JSON logs with automatic secret redaction, a single shared `all-MiniLM-L6-v2` instance, and thread-safe atomic persistence locks.
+
+### 🎯 Task Completion Evaluation Layer (Phase 5)
+*   **Evaluation Engine (`backend/evaluation/`):** Decomposes requests into mandatory vs. optional requirements (`task_analyzer.py`), enforces programmatic verification (`run_deterministic_checks`), and runs a tool-free structured `LLMJudgeOutput` evaluator.
+*   **Agent-Specific Rubrics (`rubrics.py`):** Tailored dimension weights across Career, Research, Resume, and Interview specialists without substituting `0.0` for missing or unestablished scores.
+*   **Bounded LangGraph Refinement:** Evaluates every specialist response after `specialist_agent` and triggers at most **one** bounded refinement pass (`EVALUATION_MAX_REFINEMENTS=1`) before graceful completion or controlled termination.
+
+### 🛑 Human-in-the-Loop & Checkpointing Layer (Phase 6)
+*   **Persistent WAL SQLite Checkpointing (`checkpointing.py`):** Official `langgraph-checkpoint-sqlite` `SqliteSaver` preserving graph execution state (`interrupt()` / `Command(resume=...)`) durably across backend restarts.
+*   **Approval Security Boundary (`backend/approval/`):** Transactional SQLite approval state machine (`PENDING`, `APPROVED`, `REJECTED`, `EXPIRED`, `EXECUTING`, `EXECUTED`, `EXECUTION_FAILED`) with SHA-256 canonical argument-hash anti-tampering, thread binding, atomic CAS race safety, and replay protection.
+*   **Interactive Streamlit Approval UI (`frontend/hitl_ui.py`):** Displays pending actions, risk levels, reasons, timestamps, and Approve/Reject controls with duplicate-click protection.
+
 ### 🧠 Agentic Orchestration & AI
 *   **LangGraph:** Stateful agent orchestration framework for multi-agent loops and conditional routing.
 *   **Groq API (Recommended):** Ultra-low latency inference using models such as `openai/gpt-oss-120b` or `llama-3.3-70b-versatile` (14,400 free requests/day).
@@ -187,11 +207,39 @@ AgentForge-AI/
 │   │   ├── validators.py     # Pydantic I/O schemas, URL & filesystem guards
 │   │   ├── rate_limiter.py   # Configurable sliding-window & loop rate limiter
 │   │   └── audit_logger.py   # Structured security audit logging & secret redaction
+│   ├── observability/        # Langfuse Tracing & Observability Layer (Phase 3)
+│   │   ├── __init__.py       # Observability package exports
+│   │   ├── langfuse_client.py# Singleton Langfuse v5 client & privacy masking
+│   │   └── tracing.py        # Request trace context, token/cost & latency metrics
+│   ├── resilience/           # Fault Tolerance & Resilience Layer (Phase 4)
+│   │   ├── __init__.py       # Resilience package exports
+│   │   ├── exceptions.py     # Transient vs non-retryable failure taxonomy
+│   │   ├── retry.py          # Tenacity backoff policies (no security/input retries)
+│   │   ├── timeout.py        # Centralized async/sync timeout & deadline utilities
+│   │   └── circuit_breaker.py# Thread-safe CLOSED/OPEN/HALF_OPEN breakers
+│   ├── evaluation/           # Task Completion Evaluation Layer (Phase 5)
+│   │   ├── __init__.py       # Evaluation package exports
+│   │   ├── schemas.py        # Bounded Pydantic evaluation schemas & enums
+│   │   ├── task_analyzer.py  # Mandatory vs optional requirement decomposition
+│   │   ├── rubrics.py        # Agent-specific weighted evaluation rubrics
+│   │   ├── metrics.py        # History recorder & dataset benchmark runner
+│   │   └── evaluator.py      # Deterministic checks + tool-free LLM-as-a-judge
+│   ├── approval/             # HITL Approval Policy & Transactional Store (Phase 6)
+│   │   ├── __init__.py       # Approval package exports
+│   │   ├── schemas.py        # Strict Pydantic approval schemas & SHA-256 hashing
+│   │   ├── exceptions.py     # Typed approval, auth, expiry & tampering exceptions
+│   │   ├── approval_policy.py# Policy rules & local-dev vs production auth boundary
+│   │   ├── approval_store.py # Transactional WAL SQLite approval persistence
+│   │   ├── approval_audit.py # Structured HITL audit events & Langfuse bridge
+│   │   └── approval_manager.py# Integrity checks & single-use action executor
+│   ├── checkpointing.py      # Persistent WAL SQLite LangGraph SqliteSaver lifecycle
+│   ├── logging_config.py     # Structured JSON logger with secret redaction
+│   ├── embedding_service.py  # Thread-safe singleton SentenceTransformer loader
 │   ├── uploads/              # Designated upload workspace for PDF ingestion
 │   ├── memory.py             # Chat history structure
-│   ├── profile_memory.py     # Persistent candidate profile management
-│   ├── vector_memory.py      # ChromaDB global conversation memory
-│   ├── agent_memory.py       # ChromaDB agent-specific memory
+│   ├── profile_memory.py     # Thread-safe atomic candidate profile management
+│   ├── vector_memory.py      # Concurrency-safe ChromaDB global memory
+│   ├── agent_memory.py       # Shared-embedding ChromaDB agent memory
 │   │
 │   ├── agents/               # Specialized Graph Agent Personas
 │   │   ├── router_agent.py   # State classifier LLM
@@ -205,11 +253,21 @@ AgentForge-AI/
 │   └── agent_memory_db/      # Local vector database for agent memories
 │
 ├── frontend/                 # Streamlit Frontend Client
-│   └── app.py                # Chat interface & audio recording client
+│   ├── app.py                # Chat interface, observability & audio client
+│   └── hitl_ui.py            # Sanitized HITL pending approval UI & controls
 │
 ├── tests/                    # Comprehensive Test Suite
-│   ├── test_phase1_mcp.py    # 15 Phase 1 MCP & workflow verification tests
-│   └── test_phase2_security.py # 21 Phase 2 security & guardrail tests
+│   ├── evaluation_dataset/         # Reproducible JSON evaluation benchmark cases
+│   │   ├── career_tasks.json
+│   │   ├── research_tasks.json
+│   │   ├── resume_tasks.json
+│   │   └── interview_tasks.json
+│   ├── test_phase1_mcp.py          # 15 Phase 1 MCP & workflow verification tests
+│   ├── test_phase2_security.py     # 21 Phase 2 security & guardrail tests
+│   ├── test_phase3_observability.py# 20 Phase 3 Langfuse tracing & privacy tests
+│   ├── test_phase4_resilience.py   # 20 Phase 4 resilience & fault-tolerance tests
+│   ├── test_phase5_evaluation.py   # 17 Phase 5 evaluation, refinement & benchmark tests
+│   └── test_phase6_hitl.py         # Phase 6 HITL, checkpointing & security tests
 │
 ├── requirements.txt          # Python dependencies
 └── README.md                 # Project documentation
@@ -283,12 +341,16 @@ python backend/mcp_server.py
 *(Runs the FastMCP tool server over stdio for external MCP clients or inspector)*
 
 ### 5. Running Verification Tests
-Execute both the Phase 2 security suite and Phase 1 MCP integration tests:
+Execute all six verification test suites (unit/integration suites mock external paid APIs such as Groq, Gemini, Tavily, Whisper, Edge-TTS, and Langfuse HTTP ingestion, while Phase 6 tests real WAL SQLite persistence, concurrency, and restart resumption via temporary SQLite databases):
 ```bash
+pytest tests/test_phase6_hitl.py -v
+pytest tests/test_phase5_evaluation.py -v
+pytest tests/test_phase4_resilience.py -v
+pytest tests/test_phase3_observability.py -v
 pytest tests/test_phase2_security.py -v
 pytest tests/test_phase1_mcp.py -v
 ```
-*(Verifies all authorization policies, input/output schemas, rate limits, filesystem containment, secret redaction, audit logs, and MCP workflow functionality)*
+*(Verifies HITL approvals, durable SQLite checkpointing, task evaluation, bounded refinement, resilience, Langfuse tracing, security guardrails, and MCP workflow functionality)*
 
 ---
 
@@ -340,6 +402,286 @@ All rate limits are configurable via environment variables in `backend/.env`:
 *   **In-Memory Rate Limiting:** Rate-limit buckets are maintained in process memory (`threading.Lock` + `deque`). Counters reset on server restart and are not shared across multiple Uvicorn worker processes or distributed instances.
 *   **Prompt-Injection Boundaries:** Web search results and retrieved research paper chunks are sanitized, truncated, and tagged as untrusted reference data (`untrusted_content: true`), but text framing alone does not guarantee complete immunity against sophisticated prompt-injection payloads.
 *   **Single-Node Session Identity:** Session identifiers are client-supplied (`session_id`) until full authentication is introduced in a later hardening phase.
+
+---
+
+## 📈 Observability & Langfuse Tracing (Phase 3)
+
+AgentForge-AI integrates **Langfuse (`>=3.0.0`, verified on v5.2.0)** via its OpenTelemetry-native Python SDK and LangChain `CallbackHandler`, providing end-to-end visibility per `/chat` request while remaining strictly fail-open if credentials are absent or Langfuse is unreachable.
+
+### 1. Setup & Environment Configuration
+Add the optional Langfuse configuration to `backend/.env`:
+```env
+# Langfuse Cloud (default) or Self-Hosted URL
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_BASE_URL=https://cloud.langfuse.com   # Or http://localhost:3000 for self-hosted
+LANGFUSE_ENABLED=true                          # Set false to disable all tracing cleanly
+LANGFUSE_CAPTURE_CONTENT=false                 # Default metadata-only privacy mode
+LANGFUSE_ENVIRONMENT=development               # Target environment tag
+LANGFUSE_RELEASE=3.0.0                         # Application release version
+```
+
+*   **Langfuse Cloud:** Keep `LANGFUSE_BASE_URL=https://cloud.langfuse.com` (or `https://us.cloud.langfuse.com`) and set your project keys.
+*   **Self-Hosted Langfuse:** Point `LANGFUSE_BASE_URL` to your local/private Langfuse deployment (e.g., `http://localhost:3000`).
+*   **Optional Cost Rates:** To compute estimated USD cost for models without built-in pricing entries, set `MODEL_INPUT_COST_PER_1M` and `MODEL_OUTPUT_COST_PER_1M`. Without reliable rates or provider-reported cost, `cost_source` is honestly reported as `"unavailable"`.
+
+### 2. Trace Hierarchy
+Each incoming `/chat` request generates **one root trace** (`agentforge_chat_request`) carrying `request_id`, `session_id` (tagged as an unauthenticated client session), `environment`, and `app_version`:
+
+```text
+agentforge_chat_request  [root span | request_id, session_id, total_duration_ms]
+├── whisper_transcription      (span | optional audio input duration_ms)
+├── document_ingest            (span | doc_type, filesystem validation status)
+└── LangGraph                  (LangChain CallbackHandler root graph chain)
+    ├── router_node            (chain | selected_agent, router_duration_ms)
+    ├── specialist_agent:<id>  (agent | completion_status, llm_call_count, specialist_duration_ms)
+    │   ├── ChatGroq           (generation | model_name, prompt/completion/total tokens, cost)
+    │   └── research_rag_retrieval (retriever | chunk_count, rag_duration_ms)
+    └── secure_tool_node       (chain)
+        └── mcp_tool:<name>    (tool | requesting_agent, status, duration_ms, failure_category)
+├── edge_tts_synthesis         (span | optional voice output duration_ms)
+```
+
+### 3. Captured Metrics & Token Accounting
+*   **Latencies (ms):** `total_duration_ms`, `router_duration_ms`, `specialist_duration_ms`, `llm_durations_ms`, `tool_duration_ms`, `rag_duration_ms`, `transcription_duration_ms`, `tts_duration_ms`.
+*   **Token & Cost Provenance:** Extracts `usage_metadata` / `response_metadata.token_usage` from `ChatGroq` and `ChatGoogleGenerativeAI`. If missing, `tokens_available` is `false` and counts remain `null` (never zero-padded). Costs distinguish `"provider_reported"`, `"estimated"`, and `"unavailable"`.
+*   **Error Categories:** Captures `llm_api_error`, `mcp_connection_error`, `unauthorized_tool_for_agent`, `input_validation_error`, `rate_limit_*`, `filesystem_security_violation`, `rag_retrieval_error`, `graph_execution_error`, and `tts_synthesis_error`.
+*   **Streamlit UI Observability:** Displays `Selected Agent`, `Execution Status`, `Request ID`, `Total Execution Time`, `LLM Call Count`, `Tool Call Count`, `Total Token Usage`, and a clickable Langfuse trace URL when active.
+
+### 4. Privacy Configuration
+*   **Metadata-Only Default (`LANGFUSE_CAPTURE_CONTENT=false`):** Prompt/completion bodies, search snippets, and RAG chunks are replaced with length placeholders while preserving operational metrics, agent/tool names, token counts, and durations.
+*   **Unconditional Redaction:** `resume_text`, `raw_pdf`, `audio_data`, `user_profile`, chain-of-thought fields (`reasoning_content`, `thinking`), and secret patterns (`gsk_*`, `tvly-*`, `sk-lf-*`, `AIza*`, `Bearer ...`) are always redacted before leaving the application.
+
+### 5. Representative Execution Trace Summary
+```json
+{
+  "request_id": "a94f1c20b38d",
+  "session_id": "4e81d902ab10",
+  "selected_agent": "research",
+  "execution_status": "success",
+  "total_duration_ms": 1482.35,
+  "router_duration_ms": 210.4,
+  "specialist_duration_ms": 1120.15,
+  "rag_duration_ms": 48.2,
+  "tool_duration_ms": 342.1,
+  "llm_durations_ms": [210.4, 524.8, 540.6],
+  "llm_call_count": 3,
+  "tool_call_count": 1,
+  "rag_chunk_count": 3,
+  "model_name": "openai/gpt-oss-120b",
+  "tokens_available": true,
+  "prompt_tokens": 1140,
+  "completion_tokens": 285,
+  "total_tokens": 1425,
+  "estimated_cost_usd": null,
+  "cost_source": "unavailable",
+  "error_categories": [],
+  "tracing_enabled": true,
+  "trace_id": "7f3c90e18a2b4c1d9e0f1a2b3c4d5e6f",
+  "trace_url": "https://cloud.langfuse.com/trace/7f3c90e18a2b4c1d9e0f1a2b3c4d5e6f"
+}
+```
+
+### 6. Troubleshooting Observability
+*   **No Traces Appearing in Langfuse:** Verify `LANGFUSE_ENABLED=true`, confirm both `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` match your target project, and check `LANGFUSE_BASE_URL` for self-hosted instances.
+*   **Token Usage Shows `Unavailable`:** Some fallback adapters or providers may omit `usage_metadata`. Check that `ChatGroq` (`langchain_groq`) is active rather than the requests fallback adapter.
+*   **App Works Without Langfuse:** By design, missing keys or network timeouts fall back to no-op tracing so chat, RAG, MCP tools, and voice synthesis continue unaffected.
+
+---
+
+## 🔄 Resilience & Fault Tolerance (Phase 4)
+
+AgentForge-AI isolates transient external failures from core application availability through centralized retry, timeout, circuit-breaker, fallback, logging, and concurrency modules (`backend/resilience/`, `backend/logging_config.py`, `backend/embedding_service.py`).
+
+### 1. Retry Policies & Non-Retryable Boundaries (`retry.py`, `exceptions.py`)
+*   **Tenacity Backoff:** Exponential backoff with jitter controlled by `RETRY_MAX_ATTEMPTS` (`3`), `RETRY_BASE_DELAY_SECONDS` (`0.5`), `RETRY_MAX_DELAY_SECONDS` (`8.0`), and `RETRY_JITTER_SECONDS` (`0.25`).
+*   **No Nested Retries:** Both `ChatGroq` and `ChatGoogleGenerativeAI` are explicitly initialized with `max_retries=0` so retries happen solely inside `ResilientChatModel` rather than multiplying SDK retry loops.
+*   **Strict Exclusion Rules:** Security authorization denials, Pydantic validation errors, rate-limit denials, filesystem guard violations, `OperationTimeoutError`, and `CircuitBreakerOpenError` fail fast and are **never retried**. Only transient HTTP/429/5xx, network timeout, or ChromaDB lock/IO errors are retried.
+
+### 2. Centralized Timeout Configuration (`timeout.py`)
+Every boundary enforces explicit deadlines without leaking orphan tasks:
+
+| Environment Variable | Default (s) | Scope |
+|---|---|---|
+| `LLM_TIMEOUT_SECONDS` | `30.0` | Primary Groq / Gemini LLM calls |
+| `MCP_TOOL_TIMEOUT_SECONDS` | `15.0` | `call_tool_secure` / `acall_tool_secure` wrapper |
+| `WEB_SEARCH_TIMEOUT_SECONDS` | `15.0` | Tavily web search execution |
+| `RAG_TIMEOUT_SECONDS` | `10.0` | ChromaDB semantic retrieval |
+| `PDF_PROCESSING_TIMEOUT_SECONDS` | `20.0` | PDF extraction and vector indexing |
+| `AUDIO_TRANSCRIPTION_TIMEOUT_SECONDS` | `30.0` | Whisper speech-to-text |
+| `TTS_TIMEOUT_SECONDS` | `20.0` | Edge-TTS voice synthesis |
+| `GRAPH_TIMEOUT_SECONDS` | `90.0` | Overall LangGraph execution deadline |
+
+### 3. Circuit Breakers (`circuit_breaker.py`)
+*   **Independent Service Breakers:** Dedicated breakers for `groq`, `gemini`, `tavily`, `mcp_remote`, and `edge_tts` with `CLOSED`, `OPEN`, and `HALF_OPEN` states.
+*   **Configuration:** `CB_FAILURE_THRESHOLD` (`3`), `CB_RECOVERY_TIMEOUT_SECONDS` (`30.0`), and `CB_HALF_OPEN_MAX_CALLS` (`1`).
+*   **Fail-Fast & Recovery:** Consecutive transient failures trip a breaker to `OPEN`; subsequent calls fail fast without hitting the degraded upstream until the recovery window elapses and a `HALF_OPEN` probe succeeds.
+
+### 4. Controlled Fallback Behavior
+*   **LLM Provider Failover (`agent.py`):** If Groq hits rate limits, timeouts, transient API failures, or an open circuit breaker, `ResilientChatModel` invokes Gemini cleanly (once, without ping-pong loops). If both providers fail or timeout, `main.py` returns HTTP `503` without sensitive traces.
+*   **RAG Degradation (`research_agent.py`, `workflow.py`):** Distinguishes `"ok"`, `"empty"` (no relevant indexed chunks), and `"unavailable"` (`RAGRetrievalError` due to DB failure or timeout) so prompts explicitly inform the agent when the vector store is degraded.
+*   **Audio Graceful Degradation (`main.py`, `frontend/app.py`):** Edge-TTS timeouts or service failures return `audio_status="failed"` while preserving the text answer, and Streamlit displays a clear fallback caption.
+
+### 5. Structured JSON Logging & Resource Concurrency
+*   **Structured Logging (`logging_config.py`):** Emits single-line JSON records (`timestamp`, `level`, `logger`, `event`, `request_id`, `session_id`, `component`, `operation`, `duration_ms`, `status`, `error_category`, `message`) with automatic redaction of API keys (`gsk_*`, `tvly-*`, `sk-lf-*`, `AIza*`, `Bearer ...`). Controlled by `LOG_LEVEL` and `LOG_FORMAT`.
+*   **Shared Embeddings (`embedding_service.py`):** `SharedEmbeddingService` initializes `all-MiniLM-L6-v2` once under a thread lock (`PRELOAD_EMBEDDINGS=true` on startup) instead of loading duplicate model instances in `research_agent.py` and `agent_memory.py`.
+*   **Safe Persistence Locks:** `profile_memory.py` uses `_PROFILE_LOCK` plus atomic `tempfile.mkstemp` + `os.replace`, while `vector_memory.py`, `agent_memory.py`, and `research_agent.py` serialize ChromaDB access through `_DB_LOCK`.
+
+### 6. Known Resilience Limitations
+*   **Process-Local Circuit Breakers:** Circuit breaker state lives in Python process memory and is not shared across multiple Uvicorn worker processes.
+*   **Sync Worker Cancellation:** Python worker threads launched via `asyncio.to_thread` stop awaiting at deadline cleanly, though blocking native C-library calls inside a thread cannot be forcibly terminated mid-syscall.
+
+---
+
+## 🎯 Task Completion Evaluation (Phase 5)
+
+AgentForge-AI evaluates whether a specialist response actually accomplished the user's goal using verifiable execution state (`backend/evaluation/`), optional tool-free LLM-as-a-judge scoring, and at most one bounded refinement pass.
+
+### 1. Evaluation Architecture
+1. **Requirement Extraction (`task_analyzer.py`):** Preserves the exact `original_request`, extracts explicit subtasks cleanly, distinguishes `mandatory` vs. `optional` requirements, handles single questions without inventing constraints, and treats ambiguous prompts fairly (`INCONCLUSIVE`).
+2. **Deterministic Verification (`evaluator.py`):** Verifies response non-emptiness, requested JSON schema validity, multi-part requirement fulfillment, real `tool_execution_history` outcomes (checking for failed or missing expected tools), inline research citations (`arXiv`, URLs, `Author et al.`) against retrieved RAG chunks / `web_search` outputs, honest disclosure on RAG outages, ATS/upload checks for resumes, and interview question flow.
+3. **Independent LLM-as-a-Judge (`evaluator.py`):** Invokes the configured LLM **strictly without agent tools** using a dedicated rubric prompt and bounded timeout (`EVALUATION_TIMEOUT_SECONDS=20`), parsing strict `LLMJudgeOutput` Pydantic schemas with zero exposed chain-of-thought. On judge timeout or malformed output, the evaluator falls back cleanly to deterministic checks (`evaluator_status="evaluator_error"`).
+
+### 2. Evaluation Dimensions & Null Honesty
+*   **Dimensions (0.0–1.0):** `completeness_score`, `relevance_score`, `correctness_score`, `groundedness_score`, `tool_execution_score`, and rubric-weighted `overall_score`.
+*   **Statuses:** `COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `INCONCLUSIVE`.
+*   **Missing Measurements Are Never Zero:** When a dimension does not apply or cannot be established independently (e.g., `groundedness_score` on general advice or `tool_execution_score` when no tools were needed), it stays `null`.
+*   **Estimate vs. Verified Correctness:** `score_label` and `correctness_verified` explicitly separate `"evaluator_estimate"` from `"verified_evidence_backed"`.
+
+### 3. Agent-Specific Rubrics (`rubrics.py`)
+| Agent | Key Evaluated Criteria |
+|---|---|
+| `career` | Coverage & actionability (0.35), query alignment (0.30), advice consistency (0.20), tool integration (0.15 when used) |
+| `interview` | Technical correctness (0.30), feedback & single-question flow (0.30), role alignment (0.25), interview tool integration (0.15 when used) |
+| `research` | RAG & search grounding (0.35), analytical & citation completeness (0.25), methodological accuracy (0.20), alignment (0.15), tool check (0.05) |
+| `resume` | Resume content consistency (0.30), ATS & section coverage (0.30), target role alignment (0.25), advice validity (0.15) |
+
+### 4. LangGraph Evaluation Loop & Bounded Refinement (`workflow.py`)
+```text
+specialist_agent ──▶ evaluation_node ──▶ evaluation_router
+      ▲                                       ├── COMPLETED ────────────────▶ END
+      └──── NEEDS REFINEMENT (max 1) ─────────┼── FAILED / INCONCLUSIVE ────▶ controlled_termination ──▶ END
+```
+*   **Bounded Retries:** `EVALUATION_MAX_REFINEMENTS` defaults to `1` to prevent infinite reflection loops.
+*   **Original Request & Tool Preservation:** `user_input` and `user_prompt` remain untouched across refinement, and already succeeded tool outputs are reused without redundant re-execution.
+*   **Memory Protection:** Unsuccessful drafts and final `FAILED` outputs are never written to `agent_memory` or `chat_memory`.
+
+### 5. Configuration & Dataset Benchmarking
+Configure Phase 5 in `backend/.env`:
+```env
+EVALUATION_ENABLED=true
+EVALUATION_LLM_JUDGE_ENABLED=true
+EVALUATION_MAX_REFINEMENTS=1
+EVALUATION_TIMEOUT_SECONDS=20
+EVALUATION_TEMPERATURE=0.0
+```
+Benchmark cases live in `tests/evaluation_dataset/` (`career_tasks.json`, `research_tasks.json`, `resume_tasks.json`, `interview_tasks.json`) and aggregate metrics (`total_cases`, completion counts, non-null averages, refinement success rate, latency) via `run_benchmark`.
+
+### 6. Representative Evaluation Result
+```json
+{
+  "task_id": "eval_9c41a2b013ef",
+  "request_id": "a94f1c20b38d",
+  "selected_agent": "research",
+  "task_type": "research_synthesis",
+  "completion_status": "COMPLETED",
+  "completeness_score": 0.93,
+  "relevance_score": 0.9,
+  "correctness_score": 0.88,
+  "groundedness_score": 0.9,
+  "tool_execution_score": 1.0,
+  "overall_score": 0.905,
+  "score_label": "verified_evidence_backed",
+  "correctness_verified": true,
+  "missing_requirements": [],
+  "refinement_required": false,
+  "evaluator_status": "completed",
+  "refinement_attempt": 0
+}
+```
+
+### 7. Known Evaluation Limitations
+*   **Judge Reliance Without External Ground Truth:** Open-ended advice quality reflects deterministic checks plus an LLM judge estimate, not independent factual truth.
+*   **Process-Local History:** `EvaluationMetricsRecorder` stores runtime metrics in process memory and resets on server restart.
+*   **Unit Test Mocking:** Automated CI/unit verification mocks external LLM providers rather than benchmarking live production API latency or accuracy.
+
+---
+
+## 🛑 Human-in-the-Loop Approval & Persistent Checkpointing (Phase 6)
+
+AgentForge-AI enforces human approval as a deterministic security and persistence boundary using **LangGraph `interrupt()` / `Command(resume=...)`**, **`langgraph-checkpoint-sqlite` (`SqliteSaver` with WAL mode)**, and the **`backend/approval/`** transactional policy engine.
+
+### 1. HITL Workflow & Interrupt Diagram
+```text
+/chat or /reset-memory (server-generated thread_id)
+        │
+        ▼
+  entry_router ──(normal query)──▶ router ──▶ specialist_agent
+        │                                          │
+        │ (consequential intent                    ├─(read-only tool)──▶ secure_tool_node ──▶ specialist_agent
+        │  or profile overwrite)                   │
+        │                                          └─(gated write tool)─┐
+        ▼                                                               ▼
+  approval_gate_node ◀──────────────────────────────────────────────────┘
+        │
+        ├─▶ ApprovalStore.create_or_get_pending_approval (immutable snapshot + SHA-256 hash)
+        ├─▶ langgraph.types.interrupt(payload) ──▶ [Saved to SQLite checkpoints.db (WAL)]
+        │                                           └── API returns status="PENDING_APPROVAL"
+        │
+   [User clicks Approve or Reject in Streamlit UI -> POST /approvals/{id}/approve|reject]
+        │
+        ├─▶ REJECTED / EXPIRED / TAMPERED ──▶ approval_rejected ──▶ END (Zero execution)
+        │
+        └─▶ APPROVED (Command(resume=...) resumes exact thread_id after restart or pause)
+                └──▶ consequential_action_node (atomic lock + SHA-256 verify + single execution)
+                        ├── standalone reset ──────────────────────▶ END
+                        └── embedded chat action / gated tool ─────▶ router / specialist ──▶ evaluation ──▶ END
+```
+
+### 2. Approval Lifecycle
+`ACTION_REQUESTED` → `POLICY_CHECK` → `APPROVAL_PENDING` → `USER_DECISION` → `APPROVED` / `REJECTED` / `EXPIRED` → `EXECUTING` → `EXECUTED` / `EXECUTION_FAILED`
+
+### 3. Approval-Required vs. Read-Only Operations
+| Operation / Tool | Risk Level | Approval Required | Notes |
+|---|---|:---:|---|
+| `reset_all_memory` | `CRITICAL` | Yes | Protects `/reset-memory` and chat reset requests before clearing ChromaDB collections, profile, and uploads |
+| `modify_user_profile` | `MEDIUM` | Yes | Protects overwriting an existing saved `user_profile.json` during resume updates |
+| `overwrite_user_document` / `delete_user_document` | `HIGH` | Yes | Protects workspace document deletion/overwrite in `backend/uploads/` |
+| `apply_resume_changes` | `HIGH` | Yes | Reusable gated rule for future persistent resume edit exports |
+| Future MCP write tools | Configurable | Yes | Registered via `approval_policy_engine.register_rule(...)` + enforced in `approval_gate_node` |
+| `web_search`, `query_research_papers`, `get_current_time`, `motivational_quote`, `resume_tip`, `generate_ml_interview_question`, `analyze_resume` | `LOW` | No | Existing read-only MCP & PDF text extraction tools execute without interruption |
+
+### 4. Security Controls & Persistent Checkpointing
+*   **Durable Checkpoints (`checkpointing.py`):** Configured via `LANGGRAPH_CHECKPOINT_DB_PATH` (default `backend/data/checkpoints.db`) using SQLite WAL mode (`PRAGMA journal_mode=WAL`). Resumes paused workflows seamlessly even after backend restart.
+*   **Immutable Snapshot & Hash Verification (`schemas.py`, `approval_manager.py`):** Action name and exact arguments are frozen at approval creation with SHA-256 (`compute_argument_hash`), re-verified immediately before execution. Any DB/runtime argument tampering or thread mismatch raises `ApprovalTamperingError` (`403`) and logs `approval_tampering_detected`.
+*   **Atomic Concurrency & Replay Guard (`approval_store.py`):** SQLite `BEGIN IMMEDIATE` + compare-and-swap transitions (`PENDING -> APPROVED -> EXECUTING -> EXECUTED`) guarantee strictly single execution under concurrent approval clicks and reject replays/duplicates (`409`).
+*   **Local Development vs. Production Auth (`approval_policy.py`):** Never treats client `session_id` or client-supplied `requester_id` as identity proof.
+    *   **Local Development (`HITL_LOCAL_DEV_MODE=true`, `HITL_REQUIRE_AUTHENTICATION=false`):** Explicitly runs in unauthenticated local-dev operator mode (`requester_id=null`). Not hardened against multi-user unauthorized callers.
+    *   **Production Mode (`HITL_LOCAL_DEV_MODE=false` or `HITL_REQUIRE_AUTHENTICATION=true`):** Requires `HITL_AUTH_TOKEN` (Bearer) or an external `ApprovalPolicyEngine.set_identity_provider(...)`; otherwise sensitive approval decision endpoints fail closed (`503`).
+
+### 5. FastAPI Endpoints & Streamlit Workflow
+*   `GET /approvals/pending` — Expires overdue pending requests and returns sanitized `PendingApprovalSummary` objects (without raw sensitive arguments).
+*   `GET /approvals/{approval_id}` — Inspect a sanitized approval record (`404` if missing).
+*   `POST /approvals/{approval_id}/approve` — Validates auth, status, TTL, thread ID, and SHA-256 hash, marks `APPROVED`, and resumes the exact checkpointed LangGraph thread via `Command(resume=...)`.
+*   `POST /approvals/{approval_id}/reject` — Validates auth and state, marks `REJECTED`, and terminates the paused thread cleanly without running the action.
+*   **Streamlit UI (`frontend/hitl_ui.py` & `frontend/app.py`):** Renders the **Human-in-the-Loop Approvals** panel in the sidebar with risk level, description, reason, timestamps, sanitized details, and duplicate-click-protected **Approve** / **Reject** buttons.
+
+### 6. Phase 6 Environment Variables
+```env
+HITL_ENABLED=true
+HITL_APPROVAL_TTL_SECONDS=300
+HITL_REQUIRE_AUTHENTICATION=false
+HITL_LOCAL_DEV_MODE=true
+# HITL_AUTH_TOKEN=replace-with-strong-bearer-secret-in-production
+# LANGGRAPH_CHECKPOINT_DB_PATH=backend/data/checkpoints.db
+# HITL_APPROVAL_DB_PATH=backend/data/approvals.db
+HITL_AUDIT_LOG_ENABLED=true
+```
+
+### 7. Known Limitations
+*   **Local-Dev Unauthenticated Default:** Out-of-the-box local mode runs without user login/OAuth; production deployments MUST enable `HITL_LOCAL_DEV_MODE=false` with `HITL_AUTH_TOKEN` or a real OAuth/JWT identity provider.
+*   **Single-Node SQLite Checkpointing:** SQLite WAL handles multi-thread concurrency cleanly on a single node; distributed multi-host deployments would require migrating `CheckpointManager` and `SQLiteApprovalStore` to PostgreSQL.
 
 ---
 

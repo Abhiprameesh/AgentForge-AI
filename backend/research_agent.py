@@ -1,44 +1,55 @@
 import hashlib
 import os
 import sys
+import threading
+import time
+from typing import Any, Dict, List
 
 import chromadb
 from pypdf import PdfReader
-from sentence_transformers import SentenceTransformer
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
+from embedding_service import embedding_service
+from logging_config import get_logger
+from observability.tracing import get_current_trace_context
+from resilience.exceptions import OperationTimeoutError, RAGRetrievalError
+from resilience.retry import RetryConfig, execute_with_retry
+from resilience.timeout import get_timeout_config, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
 from security.policy_engine import policy_engine
 from security.validators import FilesystemSecurityError, sanitize_untrusted_text
 
-# Embedding model with offline fallback
-try:
-    embedding_model = SentenceTransformer(
-        "all-MiniLM-L6-v2",
-        local_files_only=True
-    )
-except Exception:
-    try:
-        embedding_model = SentenceTransformer(
-            "all-MiniLM-L6-v2"
-        )
-    except Exception as e:
-        print(f"Warning: Failed to load embedding model: {redact_sensitive_text(e)}", file=sys.stderr)
-        embedding_model = None
 
-# Persistent ChromaDB with absolute path
+logger = get_logger("research_agent")
+
+# Reuse single shared SentenceTransformer instance (compatibility alias preserved for tests)
+embedding_model = embedding_service.get_model()
+
+# Persistent ChromaDB with absolute path & thread-safety lock
 DB_PATH = os.path.join(current_dir, "research_db")
 client = chromadb.PersistentClient(path=DB_PATH)
+_DB_LOCK = threading.RLock()
 
 
 def get_collection():
-    return client.get_or_create_collection(name="research_papers")
+    with _DB_LOCK:
+        return client.get_or_create_collection(name="research_papers")
 
 
-# Extract text from PDF (enforces designated upload workspace containment and PDF checks)
+def _extract_pdf_sync(safe_path: str) -> str:
+    reader = PdfReader(safe_path)
+    text = ""
+    for page in reader.pages:
+        extracted = page.extract_text()
+        if extracted:
+            text += extracted + "\n"
+    return text.strip()
+
+
+# Extract text from PDF (enforces designated upload workspace containment, PDF checks, and timeout)
 def extract_pdf_text(file_path):
     safe_path = policy_engine.validate_file_access(
         file_path,
@@ -47,13 +58,13 @@ def extract_pdf_text(file_path):
         require_exists=True,
         check_pdf_signature=True,
     )
-    reader = PdfReader(safe_path)
-    text = ""
-    for page in reader.pages:
-        extracted = page.extract_text()
-        if extracted:
-            text += extracted + "\n"
-    return text.strip()
+    timeout_sec = get_timeout_config().pdf_processing_timeout_seconds
+    return run_sync_with_timeout(
+        _extract_pdf_sync,
+        timeout_sec,
+        safe_path,
+        operation_name="pdf_extract_text",
+    )
 
 
 # Chunk text
@@ -64,7 +75,7 @@ def chunk_text(text, chunk_size=500):
     return chunks
 
 
-# Store research paper (skips if already ingested; validates path security first)
+# Store research paper (skips if already ingested; validates path security and timeout)
 def store_research_paper(file_path):
     safe_path = policy_engine.validate_file_access(
         file_path,
@@ -74,54 +85,163 @@ def store_research_paper(file_path):
         check_pdf_signature=True,
     )
 
-    if not embedding_model:
-        return
+    active_model = embedding_model or embedding_service.get_model()
+    if not active_model:
+        raise RAGRetrievalError("Embedding model is unavailable for research paper indexing.", retryable=False)
 
-    # Calculate file hash to prevent re-embedding on every chat message
-    try:
-        with open(safe_path, "rb") as f:
-            file_hash = hashlib.md5(f.read()).hexdigest()
-    except Exception:
-        file_hash = os.path.basename(safe_path)
+    timeout_sec = get_timeout_config().pdf_processing_timeout_seconds
 
-    col = get_collection()
+    def _ingest_sync():
+        try:
+            with open(safe_path, "rb") as f:
+                file_hash = hashlib.md5(f.read()).hexdigest()
+        except Exception:
+            file_hash = os.path.basename(safe_path)
 
-    # Check if already indexed
-    try:
-        existing = col.get(ids=[f"{file_hash}_0"])
-        if existing and existing.get("ids") and len(existing["ids"]) > 0:
-            return
-    except Exception:
-        pass
+        col = get_collection()
+        try:
+            with _DB_LOCK:
+                existing = col.get(ids=[f"{file_hash}_0"])
+            if existing and existing.get("ids") and len(existing["ids"]) > 0:
+                return
+        except Exception:
+            pass
 
-    text = extract_pdf_text(safe_path)
-    chunks = chunk_text(text)
+        text = _extract_pdf_sync(safe_path)
+        chunks = chunk_text(text)
 
-    for idx, chunk in enumerate(chunks):
-        embedding = embedding_model.encode(chunk).tolist()
-        col.add(
-            documents=[chunk],
-            embeddings=[embedding],
-            ids=[f"{file_hash}_{idx}"]
-        )
+        for idx, chunk in enumerate(chunks):
+            embedding = (
+                embedding_service.encode(chunk)
+                if active_model is embedding_service.get_model()
+                else active_model.encode(chunk).tolist()
+            )
+            with _DB_LOCK:
+                col.add(
+                    documents=[chunk],
+                    embeddings=[embedding],
+                    ids=[f"{file_hash}_{idx}"]
+                )
+
+    run_sync_with_timeout(
+        _ingest_sync,
+        timeout_sec,
+        operation_name="store_research_paper",
+    )
 
 
-# Retrieve relevant chunks (sanitized as untrusted reference passages)
-def retrieve_research_context(query, n_results=3):
-    if not embedding_model or not query or not str(query).strip():
-        return []
-    try:
-        query_embedding = embedding_model.encode(str(query)).tolist()
-        results = get_collection().query(
-            query_embeddings=[query_embedding],
-            n_results=max(1, min(int(n_results), 10))
-        )
+def retrieve_research_context_status(query: str, n_results: int = 3) -> Dict[str, Any]:
+    """
+    Retrieve relevant research paper passages while explicitly distinguishing
+    empty matches from ChromaDB/embedding/timeout failures.
+    """
+    trace_ctx = get_current_trace_context()
+    start = time.perf_counter()
+
+    clean_query = str(query or "").strip()
+    if not clean_query:
+        return {"status": "empty", "chunks": [], "error": None}
+
+    active_model = embedding_model or embedding_service.get_model()
+    if not active_model:
+        err_msg = "Research embedding model is unavailable."
+        if trace_ctx is not None:
+            trace_ctx.rag_status = "unavailable"
+            trace_ctx.record_error("rag_retrieval_error", err_msg)
+        return {"status": "unavailable", "chunks": [], "error": err_msg}
+
+    rag_timeout = get_timeout_config().rag_timeout_seconds
+
+    def _query_once() -> List[str]:
+        if active_model is embedding_service.get_model():
+            query_embedding = embedding_service.encode(clean_query)
+        else:
+            query_embedding = active_model.encode(clean_query).tolist()
+
+        with _DB_LOCK:
+            results = get_collection().query(
+                query_embeddings=[query_embedding],
+                n_results=max(1, min(int(n_results), 10))
+            )
         if results and results.get("documents") and len(results["documents"]) > 0:
             return [
                 sanitize_untrusted_text(doc, max_chars=2000)
                 for doc in results["documents"][0]
             ]
         return []
-    except Exception as e:
-        print(f"Warning: retrieve_research_context error: {redact_sensitive_text(e)}", file=sys.stderr)
+
+    def _exec_with_timeout_and_retry() -> List[str]:
+        return execute_with_retry(
+            lambda: run_sync_with_timeout(
+                _query_once,
+                rag_timeout,
+                operation_name="chromadb_research_query",
+            ),
+            operation_name="research_rag_retrieval",
+            provider="chromadb",
+            config=RetryConfig(max_attempts=2, base_delay_seconds=0.1, max_delay_seconds=0.5, jitter_seconds=0.05),
+        )
+
+    if trace_ctx is None:
+        try:
+            chunks = _exec_with_timeout_and_retry()
+            status = "success" if chunks else "empty"
+            return {"status": status, "chunks": chunks, "error": None}
+        except Exception as e:
+            safe_err = redact_sensitive_text(e)
+            logger.warning(
+                f"retrieve_research_context error: {safe_err}",
+                extra={"failure_category": "rag_retrieval_error"},
+            )
+            return {"status": "error", "chunks": [], "error": safe_err}
+
+    with trace_ctx.observe(
+        "research_rag_retrieval",
+        as_type="retriever",
+        metadata={"top_k": n_results},
+    ) as span:
+        try:
+            chunks = _exec_with_timeout_and_retry()
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            status = "success" if chunks else "empty"
+            trace_ctx.rag_duration_ms = duration_ms
+            trace_ctx.rag_chunk_count = len(chunks)
+            trace_ctx.rag_status = status
+            if span is not None:
+                try:
+                    span.update(
+                        metadata={
+                            "top_k": n_results,
+                            "chunk_count": len(chunks),
+                            "retrieval_status": status,
+                            "duration_ms": duration_ms,
+                        }
+                    )
+                except Exception:
+                    pass
+            return {"status": status, "chunks": chunks, "error": None}
+        except Exception as e:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            safe_err = redact_sensitive_text(e)
+            trace_ctx.rag_duration_ms = duration_ms
+            trace_ctx.rag_chunk_count = 0
+            trace_ctx.rag_status = "error"
+            trace_ctx.record_error("rag_retrieval_error", safe_err, span=span)
+            logger.warning(
+                f"retrieve_research_context error: {safe_err}",
+                extra={"failure_category": "rag_retrieval_error", "duration_ms": duration_ms},
+            )
+            return {"status": "error", "chunks": [], "error": safe_err}
+
+
+# Retrieve relevant chunks (compatible list API with optional raise_on_error)
+def retrieve_research_context(query, n_results=3, raise_on_error: bool = False):
+    outcome = retrieve_research_context_status(query, n_results=n_results)
+    if outcome["status"] in ("error", "unavailable"):
+        if raise_on_error:
+            raise RAGRetrievalError(
+                outcome.get("error") or "Research retrieval is unavailable.",
+                retryable=(outcome["status"] == "error"),
+            )
         return []
+    return outcome["chunks"]

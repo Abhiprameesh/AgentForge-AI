@@ -14,6 +14,8 @@ if current_dir not in sys.path:
 load_dotenv(os.path.join(current_dir, ".env"))
 load_dotenv()
 
+from resilience.exceptions import OperationTimeoutError
+from resilience.timeout import get_timeout_config, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
 from security.policy_engine import policy_engine
 from security.validators import FilesystemSecurityError, sanitize_untrusted_text, validate_external_url
@@ -23,6 +25,16 @@ try:
     tavily = TavilyClient(api_key=tavily_api_key) if tavily_api_key else None
 except Exception:
     tavily = None
+
+
+def _parse_pdf_pages(safe_path: str) -> str:
+    reader = PdfReader(safe_path)
+    resume_text = ""
+    for page in reader.pages:
+        extracted = page.extract_text()
+        if extracted:
+            resume_text += extracted + "\n"
+    return resume_text.strip()
 
 
 @tool
@@ -39,18 +51,18 @@ def analyze_resume(file_path: str) -> str:
             check_pdf_signature=True,
         )
 
-        reader = PdfReader(safe_path)
-        resume_text = ""
-
-        for page in reader.pages:
-            extracted = page.extract_text()
-            if extracted:
-                resume_text += extracted + "\n"
-
-        return resume_text.strip()
+        timeout_sec = get_timeout_config().pdf_processing_timeout_seconds
+        return run_sync_with_timeout(
+            _parse_pdf_pages,
+            timeout_sec,
+            safe_path,
+            operation_name="analyze_resume_pdf",
+        )
 
     except FilesystemSecurityError as fse:
         return f"Error: {str(fse)}"
+    except OperationTimeoutError as ote:
+        return f"Error: {str(ote)}"
     except Exception as e:
         return f"Resume analysis error: {redact_sensitive_text(e)}"
 

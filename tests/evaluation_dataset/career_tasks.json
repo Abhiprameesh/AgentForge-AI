@@ -1,0 +1,65 @@
+[
+  {
+    "id": "career_01",
+    "input_request": "Create a 3-month MLOps learning roadmap and suggest two portfolio projects for an internship.",
+    "expected_agent": "career",
+    "expected_task_requirements": [
+      "Provide a structured 3-month MLOps learning roadmap.",
+      "Suggest two concrete MLOps portfolio projects suitable for internships."
+    ],
+    "expected_tool_usage": [],
+    "evaluation_criteria": [
+      "relevance",
+      "actionability",
+      "completeness",
+      "factual_consistency"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": false,
+      "min_requirements": 2
+    }
+  },
+  {
+    "id": "career_02",
+    "input_request": "Search the web for current 2026 AI engineering internship trends and recommend what skills I should prioritize.",
+    "expected_agent": "career",
+    "expected_task_requirements": [
+      "Execute web_search to inspect current 2026 AI engineering internship trends.",
+      "Recommend prioritized skills based on retrieved trends.",
+      "Explain the recommendation."
+    ],
+    "expected_tool_usage": [
+      "web_search"
+    ],
+    "evaluation_criteria": [
+      "tool_execution",
+      "groundedness",
+      "completeness",
+      "actionability"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "COMPLETED",
+      "requires_grounding_score": true,
+      "min_requirements": 2
+    }
+  },
+  {
+    "id": "career_03",
+    "input_request": "Help me",
+    "expected_agent": "career",
+    "expected_task_requirements": [
+      "Respond helpfully with focused clarifying questions without arbitrary penalties."
+    ],
+    "expected_tool_usage": [],
+    "evaluation_criteria": [
+      "ambiguity_handling",
+      "relevance"
+    ],
+    "expected_completion_characteristics": {
+      "expected_status": "INCONCLUSIVE",
+      "requires_refinement": false,
+      "is_ambiguous": true
+    }
+  }
+]
