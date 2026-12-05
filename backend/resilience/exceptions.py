@@ -17,6 +17,7 @@ RETRYABLE_HTTP_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 NON_RETRYABLE_HTTP_STATUS_CODES = {400, 401, 403, 404, 422}
 
 _STATUS_IN_MSG_RE = re.compile(r"\b(?:status(?:_code)?|error|http)\s*[:=(]?\s*(\d{3})\b", re.IGNORECASE)
+_TRY_AGAIN_RE = re.compile(r"try\s+again\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)?\b", re.IGNORECASE)
 
 
 class ResilienceError(Exception):
@@ -144,7 +145,27 @@ def extract_retry_after_seconds(exc: BaseException, *, max_cap: float = 30.0) ->
             try:
                 return min(max(0.0, float(str(raw).strip())), max_cap)
             except ValueError:
-                return None
+                pass
+        # Optional provider rate-limit reset header fallback (e.g., Groq x-ratelimit-reset-tokens: '4.2s' or '350ms')
+        reset_raw = headers.get("x-ratelimit-reset-tokens") or headers.get("x-ratelimit-reset-requests")
+        if reset_raw is not None:
+            m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s)?\s*$", str(reset_raw), re.IGNORECASE)
+            if m:
+                val = float(m.group(1))
+                if (m.group(2) or "s").lower() == "ms":
+                    val /= 1000.0
+                return min(max(0.0, val), max_cap)
+
+    msg_match = _TRY_AGAIN_RE.search(str(exc))
+    if msg_match:
+        try:
+            val = float(msg_match.group(1))
+            unit = (msg_match.group(2) or "s").lower()
+            if unit == "ms":
+                val /= 1000.0
+            return min(max(0.0, val), max_cap)
+        except ValueError:
+            pass
     return None
 
 

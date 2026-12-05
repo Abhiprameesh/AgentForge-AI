@@ -1,0 +1,256 @@
+[
+  {
+    "case_id": "bench_career_01",
+    "category": "career",
+    "difficulty": "easy",
+    "query": "What are the foundational math and Python libraries I should learn first before starting deep learning?",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Identify core mathematical foundations (linear algebra, calculus, probability/statistics).",
+      "List essential Python libraries (NumPy, pandas, PyTorch or TensorFlow/scikit-learn).",
+      "Provide a sensible learning sequence."
+    ],
+    "optional_requirements": [
+      "Suggest one beginner practice project."
+    ],
+    "evaluation_criteria": ["relevance", "actionability", "completeness", "factual_consistency"],
+    "expected_response_characteristics": "Structured, accurate foundational ML learning order without advanced jargon overload."
+  },
+  {
+    "case_id": "bench_career_02",
+    "category": "career",
+    "difficulty": "easy",
+    "query": "I have an ML interview tomorrow at 9 AM UTC; what is the current time in UTC right now so I can plan my prep?",
+    "expected_agent": "career",
+    "expected_tools": ["get_current_time"],
+    "mandatory_requirements": [
+      "Invoke get_current_time with UTC timezone.",
+      "Report the current UTC time accurately from the tool output.",
+      "Offer brief last-minute interview prep guidance."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "groundedness", "completeness"],
+    "expected_response_characteristics": "Accurate UTC timestamp matching get_current_time output plus concise prep tips."
+  },
+  {
+    "case_id": "bench_career_03",
+    "category": "career",
+    "difficulty": "easy",
+    "query": "I'm feeling discouraged after three internship rejections. Can you share a motivational quote and two practical steps to bounce back?",
+    "expected_agent": "career",
+    "expected_tools": ["motivational_quote"],
+    "mandatory_requirements": [
+      "Retrieve or provide an encouraging engineering/career quote.",
+      "Provide two concrete, practical actions to improve internship applications."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "actionability", "relevance"],
+    "expected_response_characteristics": "Empathetic quote paired with two specific, constructive next steps."
+  },
+  {
+    "case_id": "bench_career_04",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Compare becoming an MLOps Engineer versus an Applied ML Research Engineer for a new computer science graduate, and recommend how to choose.",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Describe day-to-day responsibilities and skill sets of MLOps Engineers.",
+      "Describe day-to-day responsibilities and skill sets of Applied ML Research Engineers.",
+      "Compare the two career paths directly.",
+      "Provide clear decision criteria to choose between them."
+    ],
+    "optional_requirements": [
+      "Mention typical entry barriers such as degree expectations."
+    ],
+    "evaluation_criteria": ["completeness", "relevance", "factual_consistency", "actionability"],
+    "expected_response_characteristics": "Balanced comparison across engineering focus, math/paper depth, and entry-level decision factors."
+  },
+  {
+    "case_id": "bench_career_05",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Design a 12-week portfolio roadmap for breaking into LLM Engineering, including weekly milestones and two deployable projects.",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Provide a structured 12-week milestone breakdown.",
+      "Specify two concrete, deployable LLM engineering projects.",
+      "Cover evaluation, retrieval/agents, and API serving."
+    ],
+    "optional_requirements": [
+      "Include open-source observability or containerization tools."
+    ],
+    "evaluation_criteria": ["completeness", "actionability", "relevance"],
+    "expected_response_characteristics": "Week-by-week progression and realistic end-to-end project specifications."
+  },
+  {
+    "case_id": "bench_career_06",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Search the web for current 2026 skills employers look for in Forward Deployed AI Engineer internships and suggest a prep plan.",
+    "expected_agent": "career",
+    "expected_tools": ["web_search"],
+    "mandatory_requirements": [
+      "Execute web_search to gather current 2026 internship market signals.",
+      "Summarize employer skill expectations grounded in search results.",
+      "Provide a focused preparation plan tailored to customer-facing AI engineering."
+    ],
+    "optional_requirements": [
+      "Reference API integration and communication skills."
+    ],
+    "evaluation_criteria": ["tool_execution", "groundedness", "completeness", "actionability"],
+    "expected_response_characteristics": "Grounded in real web_search snippets, linking REST APIs, agents, and client problem-solving."
+  },
+  {
+    "case_id": "bench_career_07",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Give me a quick ATS resume tip and explain how to showcase an agentic AI capstone project to recruiters.",
+    "expected_agent": "career",
+    "expected_tools": ["resume_tip"],
+    "mandatory_requirements": [
+      "Provide actionable ATS optimization guidance.",
+      "Explain how to present architecture decisions and measurable outcomes for an agentic AI project."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "actionability", "relevance"],
+    "expected_response_characteristics": "Combines ATS formatting/keyword advice with quantified project framing."
+  },
+  {
+    "case_id": "bench_career_08",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Should a junior developer invest time in Kubernetes and Terraform right away or focus first on FastAPI, Docker, and cloud fundamentals?",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Compare immediate value of Kubernetes/Terraform vs FastAPI/Docker/cloud fundamentals for junior developers.",
+      "Give a clear recommendation.",
+      "Explain when transitioning to Kubernetes/Terraform makes sense."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["completeness", "factual_consistency", "actionability"],
+    "expected_response_characteristics": "Pragmatic prioritization explaining ROI of core container/API fundamentals first."
+  },
+  {
+    "case_id": "bench_career_09",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "Help me",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Respond politely and ask targeted clarifying questions about background or goal.",
+      "Avoid hallucinating assumed user history or career specifics."
+    ],
+    "optional_requirements": [
+      "Mention main supported assistance areas (career planning, resume, research, mock interviews)."
+    ],
+    "evaluation_criteria": ["ambiguity_handling", "relevance"],
+    "expected_response_characteristics": "Concise clarification prompt acknowledging ambiguity without inventing details."
+  },
+  {
+    "case_id": "bench_career_10",
+    "category": "career",
+    "difficulty": "hard",
+    "query": "I have 6 weeks before campus placements, solid Python/SQL skills, one basic scikit-learn project, and zero cloud deployment experience. Build a prioritized daily schedule to become competitive for Data Science and Applied AI roles.",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Account explicitly for the 6-week constraint and current baseline skills.",
+      "Address the missing cloud/deployment gap with a lightweight attainable milestone.",
+      "Include interview/SQL/ML fundamentals practice alongside project polishing.",
+      "Provide a realistic prioritized weekly or daily cadence."
+    ],
+    "optional_requirements": [
+      "Flag realistic trade-offs given the short timeline."
+    ],
+    "evaluation_criteria": ["completeness", "actionability", "relevance", "factual_consistency"],
+    "expected_response_characteristics": "Realistic, constraint-aware 6-week sprint balancing deployment, project depth, and interview prep."
+  },
+  {
+    "case_id": "bench_career_11",
+    "category": "career",
+    "difficulty": "hard",
+    "query": "Search the web for open-source AI agent observability and evaluation tools used in production teams today, compare two options, and advise which one an internship candidate should learn first.",
+    "expected_agent": "career",
+    "expected_tools": ["web_search"],
+    "mandatory_requirements": [
+      "Run web_search to identify production AI agent observability/evaluation tools.",
+      "Compare at least two tools found in search outputs.",
+      "Recommend one to learn first and justify the recommendation."
+    ],
+    "optional_requirements": [
+      "Explain how OpenTelemetry integration impacts portability."
+    ],
+    "evaluation_criteria": ["tool_execution", "groundedness", "completeness", "factual_consistency"],
+    "expected_response_characteristics": "Real search-backed comparison (e.g., Langfuse vs Arize Phoenix/LangSmith) with practical career reasoning."
+  },
+  {
+    "case_id": "bench_career_12",
+    "category": "career",
+    "difficulty": "hard",
+    "query": "Compare transitioning into AI Engineering from Backend Software Engineering versus Data Analytics, detailing transferable strengths, biggest skill gaps, and tailored transition projects for each.",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Analyze transferable strengths and skill gaps for Backend Software Engineers.",
+      "Analyze transferable strengths and skill gaps for Data Analysts.",
+      "Compare the two transition paths clearly.",
+      "Propose tailored transition projects for both backgrounds."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["completeness", "relevance", "actionability"],
+    "expected_response_characteristics": "Symmetric comparison addressing APIs/systems vs statistics/SQL strengths and corresponding bridge projects."
+  },
+  {
+    "case_id": "bench_career_13",
+    "category": "career",
+    "difficulty": "hard",
+    "query": "How do early-stage AI startups evaluate junior engineering candidates differently from large tech companies, and how should I adapt my GitHub portfolio and cold outreach accordingly?",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Contrast hiring criteria between early-stage AI startups and large tech companies.",
+      "Provide concrete GitHub portfolio adaptations for both.",
+      "Give actionable cold outreach strategies tailored to startup vs enterprise hiring."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["completeness", "actionability", "factual_consistency"],
+    "expected_response_characteristics": "Clear distinction between shipping velocity/end-to-end ownership vs DSA/scale rigor."
+  },
+  {
+    "case_id": "bench_career_14",
+    "category": "career",
+    "difficulty": "medium",
+    "query": "What differentiates a production-grade RAG portfolio project from a basic tutorial notebook in hiring reviews?",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Contrast basic RAG notebooks against production-ready systems.",
+      "Cover concrete engineering dimensions (evaluation metrics, error handling/timeouts, security/guardrails, latency/observability)."
+    ],
+    "optional_requirements": [
+      "Recommend measurable benchmarks to include in a README."
+    ],
+    "evaluation_criteria": ["completeness", "relevance", "actionability"],
+    "expected_response_characteristics": "Concrete checklist transforming toy demos into verifiable engineering evidence."
+  },
+  {
+    "case_id": "bench_career_15",
+    "category": "career",
+    "difficulty": "easy",
+    "query": "Should I get an AWS Cloud Practitioner certification or build an end-to-end deployed ML API if my goal is an ML Engineer internship?",
+    "expected_agent": "career",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Evaluate certification value vs practical deployed project value for ML internships.",
+      "Provide a clear recommendation with reasoning."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["completeness", "relevance", "actionability"],
+    "expected_response_characteristics": "Direct recommendation emphasizing hands-on deployed artifact ROI over entry certificates."
+  }
+]

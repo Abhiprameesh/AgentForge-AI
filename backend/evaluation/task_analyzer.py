@@ -34,7 +34,8 @@ _CLAUSE_SPLIT_RE = re.compile(
 )
 
 _ACTION_START_RE = re.compile(
-    r"^(find|search|look up|retrieve|identify|extract|list|summarize|explain|"
+    r"^(what|how|when|where|who|can\s+you|could\s+you|would\s+you|do\s+you|"
+    r"find|search|look up|retrieve|identify|extract|list|summarize|explain|"
     r"compare|contrast|evaluate|analyze|review|critique|recommend|suggest|"
     r"propose|justify|create|build|design|prepare|ask|conduct|check|tell|"
     r"give|provide)\b",
@@ -207,14 +208,28 @@ def analyze_task(
         )
 
     # Split multi-clause sentences cleanly along action boundaries
-    raw_parts = [p.strip(" .!?") for p in _CLAUSE_SPLIT_RE.split(raw_request) if p and p.strip(" .!?")]
+    raw_parts: List[str] = []
+    action_words = "find|search|look up|retrieve|identify|extract|list|summarize|explain|compare|contrast|evaluate|analyze|review|critique|recommend|suggest|propose|justify|create|build|design|prepare|ask|conduct|check|tell|give|provide"
+    for raw_part in _CLAUSE_SPLIT_RE.split(raw_request):
+        # Commas before an explicit request separate introductory context from
+        # the actual requirement, even without the conjunction "and".
+        subparts = re.split(rf",\s*(?=(?:{action_words})\b)", raw_part, flags=re.IGNORECASE)
+        raw_parts.extend(p.strip(" .!?") for p in subparts if p and p.strip(" .!?"))
 
     # Merge fragments that are not independent action clauses back into previous clause
     merged_clauses: List[str] = []
     for part in raw_parts:
         is_optional = bool(_OPTIONAL_PREFIX_RE.search(part))
         starts_with_action = bool(_ACTION_START_RE.match(part))
-        if merged_clauses and not starts_with_action and not is_optional and len(part.split()) < 6:
+        # Fragments before the first explicit request are context, not standalone
+        # requirements. Preserve the original request separately on TaskAnalysis.
+        if not merged_clauses and not starts_with_action and not is_optional:
+            merged_clauses.append(part)
+        elif merged_clauses and starts_with_action and not _ACTION_START_RE.match(merged_clauses[-1]):
+            # A leading context fragment ("from the passage", "for my interview")
+            # should inform the request, but never become its own task requirement.
+            merged_clauses[-1] = part
+        elif merged_clauses and not starts_with_action and not is_optional and len(part.split()) < 6:
             merged_clauses[-1] = f"{merged_clauses[-1]}, {part}"
         else:
             merged_clauses.append(part)

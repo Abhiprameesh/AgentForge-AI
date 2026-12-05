@@ -12,6 +12,7 @@ if _FRONTEND_DIR not in sys.path:
     sys.path.insert(0, _FRONTEND_DIR)
 
 from hitl_ui import render_hitl_panel
+from benchmark_ui import render_benchmark_dashboard
 
 # PAGE CONFIG
 st.set_page_config(
@@ -228,7 +229,13 @@ with st.sidebar:
 # MAIN AREA
 st.title("🤖 AgentForge AI")
 
-st.markdown("""
+chat_tab, benchmark_tab = st.tabs(["💬 Chat Assistant", "📈 Benchmarks"])
+
+with benchmark_tab:
+    render_benchmark_dashboard(st)
+
+with chat_tab:
+    st.markdown("""
 Multi-Agent AI Career & Research Assistant
 
 Features:
@@ -240,193 +247,193 @@ Features:
 - Multi-Agent Routing
 """)
 
-# DISPLAY CHAT HISTORY
-for message in st.session_state.messages:
+    # DISPLAY CHAT HISTORY
+    for message in st.session_state.messages:
 
-    with st.chat_message(message["role"]):
+        with st.chat_message(message["role"]):
 
-        st.markdown(message["content"])
-        
-        if "chunks" in message and message["chunks"]:
-            with st.expander("📚 Source Citations"):
-                for idx, chunk in enumerate(message["chunks"]):
-                    st.markdown(f"**Source {idx+1}**\n\n{chunk}")
-                    
-        if "audio_response_b64" in message:
-            audio_bytes = base64.b64decode(message["audio_response_b64"])
-            # Don't autoplay history
-            st.audio(audio_bytes, format="audio/mp3")
+            st.markdown(message["content"])
             
-        if "timestamp" in message:
-            st.caption(f"_{message['timestamp']}_")
+            if "chunks" in message and message["chunks"]:
+                with st.expander("📚 Source Citations"):
+                    for idx, chunk in enumerate(message["chunks"]):
+                        st.markdown(f"**Source {idx+1}**\n\n{chunk}")
+                        
+            if "audio_response_b64" in message:
+                audio_bytes = base64.b64decode(message["audio_response_b64"])
+                # Don't autoplay history
+                st.audio(audio_bytes, format="audio/mp3")
+                
+            if "timestamp" in message:
+                st.caption(f"_{message['timestamp']}_")
 
-# CHAT INPUT
-user_input = st.chat_input(
-    "Ask something..."
-)
-
-# AUDIO INPUT
-st.markdown("Or speak your message:")
-audio_bytes = audio_recorder(text="Record", icon_size="2x")
-
-# USER MESSAGE
-if user_input or audio_bytes:
-
-    current_time = datetime.now().strftime("%I:%M %p")
-    
-    audio_data_b64 = None
-    if audio_bytes:
-        audio_data_b64 = base64.b64encode(audio_bytes).decode("utf-8")
-        if not user_input:
-            user_input = "🎤 *Voice Message*"
-
-    st.session_state.messages.append(
-        {
-            "role": "user",
-            "content": user_input,
-            "timestamp": current_time
-        }
+    # CHAT INPUT
+    user_input = st.chat_input(
+        "Ask something..."
     )
 
-    with st.chat_message("user"):
+    # AUDIO INPUT
+    st.markdown("Or speak your message:")
+    audio_bytes = audio_recorder(text="Record", icon_size="2x")
 
-        st.markdown(user_input)
-        st.caption(f"_{current_time}_")
+    # USER MESSAGE
+    if user_input or audio_bytes:
 
-    payload = {
-        "message": user_input,
-        "doc_type": doc_type,
-        "audio_data": audio_data_b64,
-        "session_id": st.session_state.session_id,
-    }
+        current_time = datetime.now().strftime("%I:%M %p")
+        
+        audio_data_b64 = None
+        if audio_bytes:
+            audio_data_b64 = base64.b64encode(audio_bytes).decode("utf-8")
+            if not user_input:
+                user_input = "🎤 *Voice Message*"
 
-    # SAVE UPLOADED FILE INSIDE DESIGNATED UPLOAD WORKSPACE (backend/uploads)
-    if uploaded_file is not None:
-        raw_bytes = uploaded_file.getbuffer()
-        max_bytes = 10 * 1024 * 1024
-        if len(raw_bytes) > max_bytes:
-            st.error("⚠️ Uploaded PDF exceeds the 10 MB security limit.")
-        else:
-            upload_dir = os.path.abspath(
-                os.path.join(
-                    os.path.dirname(__file__),
-                    "..",
-                    "backend",
-                    "uploads",
+        st.session_state.messages.append(
+            {
+                "role": "user",
+                "content": user_input,
+                "timestamp": current_time
+            }
+        )
+
+        with st.chat_message("user"):
+
+            st.markdown(user_input)
+            st.caption(f"_{current_time}_")
+
+        payload = {
+            "message": user_input,
+            "doc_type": doc_type,
+            "audio_data": audio_data_b64,
+            "session_id": st.session_state.session_id,
+        }
+
+        # SAVE UPLOADED FILE INSIDE DESIGNATED UPLOAD WORKSPACE (backend/uploads)
+        if uploaded_file is not None:
+            raw_bytes = uploaded_file.getbuffer()
+            max_bytes = 10 * 1024 * 1024
+            if len(raw_bytes) > max_bytes:
+                st.error("⚠️ Uploaded PDF exceeds the 10 MB security limit.")
+            else:
+                upload_dir = os.path.abspath(
+                    os.path.join(
+                        os.path.dirname(__file__),
+                        "..",
+                        "backend",
+                        "uploads",
+                    )
                 )
-            )
-            os.makedirs(upload_dir, exist_ok=True)
-            safe_name = os.path.basename(uploaded_file.name.replace("\\", "/"))
-            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in safe_name) or "uploaded_document.pdf"
-            if not safe_name.lower().endswith(".pdf"):
-                safe_name += ".pdf"
-            save_path = os.path.abspath(os.path.join(upload_dir, safe_name))
+                os.makedirs(upload_dir, exist_ok=True)
+                safe_name = os.path.basename(uploaded_file.name.replace("\\", "/"))
+                safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in safe_name) or "uploaded_document.pdf"
+                if not safe_name.lower().endswith(".pdf"):
+                    safe_name += ".pdf"
+                save_path = os.path.abspath(os.path.join(upload_dir, safe_name))
 
-            with open(save_path, "wb") as f:
-                f.write(raw_bytes)
+                with open(save_path, "wb") as f:
+                    f.write(raw_bytes)
 
-            payload["resume_path"] = save_path
+                payload["resume_path"] = save_path
 
-    # BACKEND REQUEST
-    spinner_msg = "🧠 Research Agent analyzing paper..." if doc_type == "Research Paper" else "📄 Resume Agent reviewing ATS score..."
-    with st.spinner(spinner_msg):
+        # BACKEND REQUEST
+        spinner_msg = "🧠 Research Agent analyzing paper..." if doc_type == "Research Paper" else "📄 Resume Agent reviewing ATS score..."
+        with st.spinner(spinner_msg):
 
-        audio_response_b64 = None
-        
-        try:
-
-            response = requests.post(
-                "http://127.0.0.1:8000/chat",
-                json=payload
-            )
-
-            data = response.json()
-
-            agent_response = data.get(
-                "response",
-                "No response from agent."
-            )
+            audio_response_b64 = None
             
-            audio_response_b64 = data.get("audio_response", None)
+            try:
 
-            # OBSERVABILITY
-            st.session_state.selected_agent = data.get(
-                "selected_agent",
-                "Unknown"
-            )
+                response = requests.post(
+                    "http://127.0.0.1:8000/chat",
+                    json=payload
+                )
 
-            st.session_state.retrieved_chunks = data.get(
-                "retrieved_chunks",
-                []
-            )
+                data = response.json()
 
-            st.session_state.observability = data.get(
-                "observability",
-                {}
-            )
+                agent_response = data.get(
+                    "response",
+                    "No response from agent."
+                )
+                
+                audio_response_b64 = data.get("audio_response", None)
 
-            st.session_state.evaluation = data.get(
-                "evaluation",
-                {}
-            ) or {}
+                # OBSERVABILITY
+                st.session_state.selected_agent = data.get(
+                    "selected_agent",
+                    "Unknown"
+                )
 
-            if data.get("status") == "PENDING_APPROVAL" and data.get("approval"):
-                existing_ap = [
-                    a for a in (st.session_state.get("pending_approvals") or [])
-                    if a.get("approval_id") != data["approval"].get("approval_id")
-                ]
-                existing_ap.insert(0, data["approval"])
-                st.session_state.pending_approvals = existing_ap
-                st.session_state.last_approval_result = {
-                    "status": "PENDING_APPROVAL",
-                    "message": data.get("response", "Pending human approval."),
-                }
+                st.session_state.retrieved_chunks = data.get(
+                    "retrieved_chunks",
+                    []
+                )
 
-            # Update voice message placeholder with real transcribed text
-            transcribed_text = data.get("transcribed_text")
-            if transcribed_text and st.session_state.messages:
-                for msg in reversed(st.session_state.messages):
-                    if msg["role"] == "user" and "🎤" in msg["content"]:
-                        msg["content"] = f"🎤 {transcribed_text}"
-                        break
+                st.session_state.observability = data.get(
+                    "observability",
+                    {}
+                )
 
-        except Exception as e:
+                st.session_state.evaluation = data.get(
+                    "evaluation",
+                    {}
+                ) or {}
 
-            agent_response = f"""
-            Error connecting to backend:
-            {str(e)}
-            """
+                if data.get("status") == "PENDING_APPROVAL" and data.get("approval"):
+                    existing_ap = [
+                        a for a in (st.session_state.get("pending_approvals") or [])
+                        if a.get("approval_id") != data["approval"].get("approval_id")
+                    ]
+                    existing_ap.insert(0, data["approval"])
+                    st.session_state.pending_approvals = existing_ap
+                    st.session_state.last_approval_result = {
+                        "status": "PENDING_APPROVAL",
+                        "message": data.get("response", "Pending human approval."),
+                    }
 
-    # SAVE ASSISTANT MESSAGE
-    assistant_time = datetime.now().strftime("%I:%M %p")
-    assistant_msg = {
-        "role": "assistant",
-        "content": agent_response,
-        "timestamp": assistant_time
-    }
-    
-    if audio_response_b64:
-        assistant_msg["audio_response_b64"] = audio_response_b64
-    
-    if st.session_state.retrieved_chunks:
-        assistant_msg["chunks"] = st.session_state.retrieved_chunks
-        
-    st.session_state.messages.append(assistant_msg)
+                # Update voice message placeholder with real transcribed text
+                transcribed_text = data.get("transcribed_text")
+                if transcribed_text and st.session_state.messages:
+                    for msg in reversed(st.session_state.messages):
+                        if msg["role"] == "user" and "🎤" in msg["content"]:
+                            msg["content"] = f"🎤 {transcribed_text}"
+                            break
 
-    # DISPLAY RESPONSE
-    with st.chat_message("assistant"):
+            except Exception as e:
 
-        st.markdown(agent_response)
+                agent_response = f"""
+                Error connecting to backend:
+                {str(e)}
+                """
+
+        # SAVE ASSISTANT MESSAGE
+        assistant_time = datetime.now().strftime("%I:%M %p")
+        assistant_msg = {
+            "role": "assistant",
+            "content": agent_response,
+            "timestamp": assistant_time
+        }
         
         if audio_response_b64:
-            audio_bytes = base64.b64decode(audio_response_b64)
-            st.audio(audio_bytes, format="audio/mp3", autoplay=True)
-        elif "data" in locals() and isinstance(data, dict) and data.get("audio_status") == "failed":
-            st.caption("🔇 Voice synthesis temporarily unavailable; text response preserved.")
+            assistant_msg["audio_response_b64"] = audio_response_b64
         
         if st.session_state.retrieved_chunks:
-            with st.expander("📚 Source Citations"):
-                for idx, chunk in enumerate(st.session_state.retrieved_chunks):
-                    st.markdown(f"**Source {idx+1}**\n\n{chunk}")
-                    
-        st.caption(f"_{assistant_time}_")
+            assistant_msg["chunks"] = st.session_state.retrieved_chunks
+            
+        st.session_state.messages.append(assistant_msg)
+
+        # DISPLAY RESPONSE
+        with st.chat_message("assistant"):
+
+            st.markdown(agent_response)
+            
+            if audio_response_b64:
+                audio_bytes = base64.b64decode(audio_response_b64)
+                st.audio(audio_bytes, format="audio/mp3", autoplay=True)
+            elif "data" in locals() and isinstance(data, dict) and data.get("audio_status") == "failed":
+                st.caption("🔇 Voice synthesis temporarily unavailable; text response preserved.")
+            
+            if st.session_state.retrieved_chunks:
+                with st.expander("📚 Source Citations"):
+                    for idx, chunk in enumerate(st.session_state.retrieved_chunks):
+                        st.markdown(f"**Source {idx+1}**\n\n{chunk}")
+                        
+            st.caption(f"_{assistant_time}_")

@@ -1,0 +1,28 @@
+{
+  "name": "AgentForge AI local Ollama 10-case pilot",
+  "status": "prepared_not_executed",
+  "policy": {
+    "providers": ["ollama"],
+    "external_llm_apis": false,
+    "fallback_to_cloud": false,
+    "concurrency": 1,
+    "dataset": "existing 50-case benchmark dataset",
+    "evaluation": "existing deterministic checks plus local Ollama judge when available"
+  },
+  "model": "gemma3:4b",
+  "judge_model": "gemma3:4b",
+  "case_ids": [
+    "bench_career_02",
+    "bench_career_03",
+    "bench_career_12",
+    "bench_research_02",
+    "bench_research_05",
+    "bench_research_09",
+    "bench_resume_02",
+    "bench_resume_09",
+    "bench_interview_01",
+    "bench_interview_08"
+  ],
+  "execution_command": ".venv/Scripts/python.exe -m benchmarks.runner --model ollama_gemma3_4b --pilot --limit 10 --concurrency 1 --judge-model ollama_gemma3_4b",
+  "notes": "Run only after reviewing this configuration. Model execution and judging use the same installed local Gemma model; missing local judge availability must leave judge metrics unavailable while deterministic metrics remain active."
+}

@@ -1,0 +1,5 @@
+scope,total_cases,completed_cases,failed_cases,skipped_cases,deterministic_completion_rate,routing_accuracy,tool_execution_success_rate,avg_latency_ms,p50_latency_ms,p95_latency_ms,total_tokens,avg_judge_requirement_coverage,avg_judge_relevance,avg_judge_groundedness
+overall,3,2,1,0,0.5,0.5,1.0,11341.215,11341.22,17260.33,9813,0.83,0.95,1.0
+agent:career,1,1,0,0,1.0,0.0,1.0,4764.42,4764.42,4764.42,3215,0.66,0.9,1.0
+agent:interview,1,0,1,0,,,,,,,,,,
+agent:research,1,1,0,0,0.0,1.0,,17918.01,17918.01,17918.01,6598,1.0,1.0,1.0

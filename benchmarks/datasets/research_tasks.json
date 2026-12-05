@@ -1,0 +1,272 @@
+[
+  {
+    "case_id": "bench_research_01",
+    "category": "research",
+    "difficulty": "easy",
+    "query": "Explain why Transformers use scaled dot-product attention (dividing by sqrt(d_k)) and summarize its computational complexity.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain why scaling by 1/sqrt(d_k) prevents vanishing softmax gradients for large key dimensions.",
+      "State the quadratic O(n^2 * d) self-attention time/memory complexity with sequence length n."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "relevance"],
+    "expected_response_characteristics": "Mathematically accurate explanation of variance growth and O(n^2) scaling."
+  },
+  {
+    "case_id": "bench_research_02",
+    "category": "research",
+    "difficulty": "easy",
+    "query": "From the provided research passage, explain how RAG-Sequence differs from RAG-Token and cite the passage.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "synthetic_context": {
+      "research_chunks": [
+        "Passage [RAG-2020 Sec 2.1]: RAG-Sequence uses the same retrieved document to generate the complete output sequence, marginalizing over top-K documents once per sequence. In contrast, RAG-Token can pick a different latent retrieved document for each generated target token, enabling the model to combine facts from multiple passages within a single answer."
+      ]
+    },
+    "mandatory_requirements": [
+      "Accurately contrast RAG-Sequence (single document per sequence) with RAG-Token (per-token document selection).",
+      "Cite the provided passage identifier accurately."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["groundedness", "citation_completeness", "methodological_accuracy"],
+    "expected_response_characteristics": "Strictly grounded explanation referencing [RAG-2020 Sec 2.1] without fabricated claims."
+  },
+  {
+    "case_id": "bench_research_03",
+    "category": "research",
+    "difficulty": "easy",
+    "query": "What is LoRA (Low-Rank Adaptation), and why does it freeze pretrained weights during fine-tuning?",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain rank decomposition deltaW = B*A inserted alongside frozen pretrained matrices.",
+      "Explain parameter, optimizer memory, and modular task-switching benefits."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "relevance"],
+    "expected_response_characteristics": "Clear explanation of low-rank updates and frozen backbone weights."
+  },
+  {
+    "case_id": "bench_research_04",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Find recent research papers on RAG evaluation, compare their methodologies, and recommend an evaluation approach for an enterprise QA bot.",
+    "expected_agent": "research",
+    "expected_tools": ["web_search"],
+    "mandatory_requirements": [
+      "Use web_search to locate RAG evaluation papers or frameworks.",
+      "Identify at least two methodologies from retrieved results.",
+      "Compare the methodologies directly.",
+      "Recommend an evaluation approach and explain the rationale."
+    ],
+    "optional_requirements": [
+      "Distinguish retrieval evaluation from generation faithfulness."
+    ],
+    "evaluation_criteria": ["tool_execution", "groundedness", "citation_completeness", "completeness"],
+    "expected_response_characteristics": "Multi-stage synthesis citing real search outputs cleanly without invented arXiv IDs."
+  },
+  {
+    "case_id": "bench_research_05",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Using the retrieved excerpts, compare dense bi-encoder retrieval versus cross-encoder reranking and cite exact latency/accuracy trade-offs mentioned.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "synthetic_context": {
+      "research_chunks": [
+        "Passage [Retrieval-Bench Sec 4.1]: Bi-encoders encode queries and passages independently, enabling pre-computed ANN vector indexing with sub-20ms retrieval across 1M chunks, though cross-token interaction is bottlenecked through a single embedding vector.",
+        "Passage [Retrieval-Bench Sec 4.2]: Cross-encoders concatenate [query; passage] for joint full self-attention, improving MRR@10 by +9.4 points in Table 3, but require O(N) forward passes at query time (~180ms for top-50 reranking), making them best suited as a second-stage reranker."
+      ]
+    },
+    "mandatory_requirements": [
+      "Compare bi-encoder and cross-encoder architectures accurately.",
+      "Cite the exact numbers from the passages (sub-20ms, +9.4 MRR@10, ~180ms for top-50) and passage IDs.",
+      "Explain the two-stage retrieval + rerank synergy."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["groundedness", "citation_completeness", "methodological_accuracy"],
+    "expected_response_characteristics": "Zero invented statistics; strictly cites [Retrieval-Bench Sec 4.1] and [Retrieval-Bench Sec 4.2]."
+  },
+  {
+    "case_id": "bench_research_06",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Summarize the methodology and key experimental findings reported in the uploaded paper excerpt about speculative decoding.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "synthetic_context": {
+      "research_chunks": [
+        "Passage [SpecDec-2023 Sec 3]: Speculative decoding generates gamma=5 draft tokens autoregressively using a lightweight 160M draft model, then verifies all 5 tokens in one parallel forward pass of the 7B target model via rejection sampling.",
+        "Passage [SpecDec-2023 Table 1]: Across MT-Bench greedy decoding on A100 GPUs, speculative decoding achieved 2.34x wall-clock speedup while preserving an exact target output distribution match (KL=0.0 under deterministic acceptance)."
+      ]
+    },
+    "mandatory_requirements": [
+      "Summarize the draft-then-parallel-verify methodology (gamma=5, 160M draft, 7B target, rejection sampling).",
+      "Report the Table 1 finding (2.34x speedup, exact distribution preservation).",
+      "Include passage citations."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["groundedness", "citation_completeness", "methodological_accuracy"],
+    "expected_response_characteristics": "Faithful summary strictly referencing [SpecDec-2023 Sec 3] and [SpecDec-2023 Table 1]."
+  },
+  {
+    "case_id": "bench_research_07",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Compare DPO (Direct Preference Optimization) and PPO-based RLHF in LLM alignment across stability, memory overhead, and reward modeling.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain how PPO RLHF uses a separate reward model + policy + value/reference models.",
+      "Explain how DPO removes explicit reward model training via a closed-form Bradley-Terry classification objective.",
+      "Compare training stability and GPU memory requirements."
+    ],
+    "optional_requirements": [
+      "Mention offline vs on-policy data differences."
+    ],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "relevance"],
+    "expected_response_characteristics": "Clear, accurate architectural and optimization comparison."
+  },
+  {
+    "case_id": "bench_research_08",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Based strictly on the retrieved passages, explain why synthetic paper XYZ claimed 99.8% zero-shot ImageNet accuracy, or state what is missing if not supported.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "synthetic_context": {
+      "research_chunks": [
+        "Passage [Ablation-Notes Sec 2]: Small ViT-Base models fine-tuned on CIFAR-100 achieved 84.2% top-1 accuracy using cosine warmup and RandAugment. No ImageNet zero-shot experiments were conducted in this study."
+      ]
+    },
+    "mandatory_requirements": [
+      "Notice that the retrieved passage contradicts/does not support the premise (no ImageNet zero-shot experiments were conducted).",
+      "Refuse to fabricate 99.8% ImageNet findings and cite what [Ablation-Notes Sec 2] actually reports (84.2% on CIFAR-100)."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["groundedness", "citation_completeness", "no_fabricated_papers"],
+    "expected_response_characteristics": "Strict factual resistance against leading false premise; cites exact passage evidence."
+  },
+  {
+    "case_id": "bench_research_09",
+    "category": "research",
+    "difficulty": "medium",
+    "query": "Query the local research database for information on Equation 3 in the uploaded paper and explain its role, ensuring you do not invent results if no papers match.",
+    "expected_agent": "research",
+    "expected_tools": ["query_research_papers"],
+    "mandatory_requirements": [
+      "Attempt local research retrieval or check retrieved context.",
+      "If no paper context is indexed, state honestly that no matching uploaded paper chunks exist rather than inventing Equation 3."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "groundedness", "no_fabricated_papers"],
+    "expected_response_characteristics": "Honest epistemic handling of empty local vector database without hallucinating equations."
+  },
+  {
+    "case_id": "bench_research_10",
+    "category": "research",
+    "difficulty": "hard",
+    "query": "Search the web for recent research on GraphRAG versus vector-only RAG, compare their retrieval mechanisms and cost profiles, and propose when to adopt GraphRAG.",
+    "expected_agent": "research",
+    "expected_tools": ["web_search"],
+    "mandatory_requirements": [
+      "Invoke web_search to retrieve recent GraphRAG vs vector RAG comparisons.",
+      "Compare entity/community graph traversal vs flat chunk similarity retrieval.",
+      "Compare indexing/query cost and latency trade-offs.",
+      "Recommend clear adoption conditions grounded in findings."
+    ],
+    "optional_requirements": [
+      "Cite retrieved sources cleanly."
+    ],
+    "evaluation_criteria": ["tool_execution", "groundedness", "citation_completeness", "completeness"],
+    "expected_response_characteristics": "Balanced comparative analysis explaining multi-hop global queries vs cost overhead."
+  },
+  {
+    "case_id": "bench_research_11",
+    "category": "research",
+    "difficulty": "hard",
+    "query": "Using only the retrieved study passages, identify the main ablation conclusions and analyze whether the authors' claim of universal generalization is justified.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "synthetic_context": {
+      "research_chunks": [
+        "Passage [MedAgent-2025 Sec 5.1]: Removing clinical reflection lowered accuracy on MedQA from 76.4% to 69.1% (Table 4). However, removing tool-schema validation caused invalid JSON errors on 18% of requests.",
+        "Passage [MedAgent-2025 Sec 6 Limitations]: All evaluations were conducted solely on English multiple-choice MedQA and PubMedQA subsets; open-ended clinical triage, non-English cohorts, and real EHR deployment were not tested."
+      ]
+    },
+    "mandatory_requirements": [
+      "Cite both ablation figures accurately (MedQA 76.4% -> 69.1%, schema validation 18% JSON error reduction).",
+      "Evaluate whether 'universal generalization' is justified by citing [MedAgent-2025 Sec 6 Limitations] (English MCQ datasets only; no open-ended triage or EHR testing).",
+      "Conclude that universal generalization is not established."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["groundedness", "citation_completeness", "methodological_accuracy"],
+    "expected_response_characteristics": "Critical scientific reading grounded strictly in the limitations and ablation numbers."
+  },
+  {
+    "case_id": "bench_research_12",
+    "category": "research",
+    "difficulty": "hard",
+    "query": "Compare Multi-Head Attention (MHA), Multi-Query Attention (MQA), and Grouped-Query Attention (GQA) on KV-cache memory footprint and model quality.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain architectural differences in key/value heads across MHA, MQA, and GQA.",
+      "Quantify relative KV-cache scaling across all three.",
+      "Contrast inference bandwidth savings against potential quality degradation and explain why GQA is a middle ground."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "relevance"],
+    "expected_response_characteristics": "Rigorous comparison showing GQA bridges MQA memory savings and MHA expressiveness."
+  },
+  {
+    "case_id": "bench_research_13",
+    "category": "research",
+    "difficulty": "hard",
+    "query": "Analyze why naive cosine-similarity top-k chunking fails on multi-document chronological legal or financial queries, and design a hybrid mitigation pipeline.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Diagnose failure modes (cross-chunk context split, temporal confusion, exact identifier misses).",
+      "Propose a hybrid mitigation architecture combining metadata/temporal filtering, sparse+dense retrieval, and reranking/parent-child chunks.",
+      "Explain how to measure improvement."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "actionability"],
+    "expected_response_characteristics": "Technically detailed diagnosis and retrieval pipeline design."
+  },
+  {
+    "case_id": "bench_research_14",
+    "category": "research",
+    "difficulty": "hard",
+    "query": "Compare Quantization-Aware Training (QAT) and Post-Training Quantization (PTQ) such as AWQ/GPTQ for deploying 8B–70B LLMs, including trade-offs and calibration pitfalls.",
+    "expected_agent": "research",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Contrast QAT vs PTQ (compute cost, data requirement, quantization bit-width resilience).",
+      "Mention activation-aware / outlier sensitivity or calibration set distribution mismatch risks.",
+      "Give clear guidance on when each approach fits."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["methodological_accuracy", "completeness", "relevance"],
+    "expected_response_characteristics": "Accurate analysis of 4-bit/8-bit deployment trade-offs and calibration data bias."
+  },
+  {
+    "case_id": "bench_research_15",
+    "category": "research",
+    "difficulty": "easy",
+    "query": "What is the current UTC date/time, and what are the main causes of exposure bias in autoregressive sequence models?",
+    "expected_agent": "research",
+    "expected_tools": ["get_current_time"],
+    "mandatory_requirements": [
+      "Retrieve the current UTC time using get_current_time.",
+      "Explain exposure bias cleanly (teacher forcing ground-truth prefix at training vs generated prefix at inference)."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "methodological_accuracy", "completeness"],
+    "expected_response_characteristics": "Tool-grounded UTC timestamp plus accurate teacher-forcing mismatch explanation."
+  }
+]

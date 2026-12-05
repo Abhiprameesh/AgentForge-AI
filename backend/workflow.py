@@ -10,7 +10,7 @@ from langgraph.types import Command, interrupt
 
 from agent import llm
 from agent_memory import retrieve_agent_memory, store_agent_memory
-from agents.router_agent import router_agent
+from agents.router_agent import router_agent, select_specialist
 from approval.approval_manager import approval_manager
 from approval.approval_policy import (
     approval_policy_engine,
@@ -42,6 +42,7 @@ class AgentState(TypedDict, total=False):
     response: str
 
     selected_agent: str
+    router_output: str
     retrieved_memories: list
     retrieved_chunks: list
     rag_status: str
@@ -85,17 +86,13 @@ def router_node(state: AgentState):
     start = time.perf_counter()
 
     def _classify() -> str:
-        raw_choice = str(router_agent(clean_query) or "career").strip().lower()
-        if "resume" in raw_choice:
-            return "resume"
-        if "research" in raw_choice:
-            return "research"
-        if "interview" in raw_choice:
-            return "interview"
-        return "career"
+        raw_choice = str(router_agent(clean_query) or "career").strip()
+        state["router_output"] = raw_choice
+        return select_specialist(clean_query, raw_choice)
 
     if trace_ctx is None:
-        return {"selected_agent": _classify()}
+        selected = _classify()
+        return {"selected_agent": selected, "router_output": state.get("router_output", "")}
 
     with trace_ctx.observe("router_node", as_type="chain") as span:
         try:
@@ -108,13 +105,14 @@ def router_node(state: AgentState):
                     span.update(
                         metadata={
                             "selected_agent": selected,
+                            "router_output": state.get("router_output", "")[:120],
                             "routing_status": "success",
                             "duration_ms": duration_ms,
                         }
                     )
                 except Exception:
                     pass
-            return {"selected_agent": selected}
+            return {"selected_agent": selected, "router_output": state.get("router_output", "")}
         except Exception as exc:
             duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
             trace_ctx.router_duration_ms = duration_ms

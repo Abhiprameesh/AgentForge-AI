@@ -199,6 +199,37 @@ class TestRequirementExtractionAndSchemas:
 class TestDeterministicAndLLMJudgeEvaluation:
     """Tests 2-5, 8, 9, 14-17: Simple/multi-part/empty/missing/deterministic/LLM-judge/grounding/tool checks."""
 
+    def test_benchmark_context_is_not_promoted_to_separate_requirement(self):
+        analysis = analyze_task(
+            "From the provided research passage, explain how RAG-Sequence differs from RAG-Token, cite the passage.",
+            selected_agent="research", has_research_chunks=True,
+        )
+        descriptions = [r.description.lower() for r in analysis.requirements]
+        assert not any(item.startswith("from the provided research passage") for item in descriptions)
+        assert any("explain" in item and "rag-sequence" in item for item in descriptions)
+
+    def test_completion_status_enum_serializes_to_the_same_value_used_by_aggregates(self):
+        from evaluation.schemas import EvaluationResult
+        result = EvaluationResult(
+            task_id="enum_regression", request_id="enum_request", selected_agent="career",
+            task_type=TaskType.CAREER_GUIDANCE,
+            completion_status=CompletionStatus.PARTIALLY_COMPLETED,
+            completeness_score=0.5, relevance_score=0.5, overall_score=0.5,
+        )
+        serialized = result.model_dump(mode="json")["completion_status"]
+        assert serialized == CompletionStatus.PARTIALLY_COMPLETED.value
+        assert serialized == "PARTIALLY_COMPLETED"
+
+    def test_explanation_semantics_are_not_scored_with_explanation_keywords(self):
+        task = analyze_task("Explain RAG-Sequence versus RAG-Token from the provided passage.", selected_agent="research", has_research_chunks=True)
+        result = run_deterministic_checks(
+            task_analysis=task,
+            response="RAG-Sequence uses one document for a sequence; RAG-Token may choose per token [RAG-2020 Sec 2.1].",
+            selected_agent="research", retrieved_chunks=["RAG-Sequence uses the same retrieved document"],
+            rag_status="success",
+        )
+        assert not result.unaddressed_requirements
+
     def test_02_simple_task_evaluation(self):
         judge = MagicMock()
         judge.invoke.return_value = _make_judge_payload(

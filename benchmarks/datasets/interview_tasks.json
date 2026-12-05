@@ -1,0 +1,155 @@
+[
+  {
+    "case_id": "bench_interview_01",
+    "category": "interview",
+    "difficulty": "easy",
+    "query": "Start a mock interview for an ML Engineer role on RAG systems and ask one opening question.",
+    "expected_agent": "interview",
+    "expected_tools": ["generate_ml_interview_question"],
+    "mandatory_requirements": [
+      "Initiate a mock interview tailored to ML Engineer / RAG systems.",
+      "Ask strictly one clear opening question concisely."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "interview_flow", "relevance"],
+    "expected_response_characteristics": "Concise, encouraging interviewer turn ending with one focused RAG question."
+  },
+  {
+    "case_id": "bench_interview_02",
+    "category": "interview",
+    "difficulty": "easy",
+    "query": "Start a transformer architecture mock interview for me and ask one question.",
+    "expected_agent": "interview",
+    "expected_tools": ["generate_ml_interview_question"],
+    "mandatory_requirements": [
+      "Select or generate a focused transformer interview question.",
+      "Ask one question cleanly without lecturing or dumping answers prematurely."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "interview_flow", "appropriate_difficulty"],
+    "expected_response_characteristics": "Single concise spoken-friendly transformer interview question."
+  },
+  {
+    "case_id": "bench_interview_03",
+    "category": "interview",
+    "difficulty": "easy",
+    "query": "In an interview I answered: 'Precision is TP / (TP + FP) and measures false positive control, whereas Recall is TP / (TP + FN) and measures sensitivity.' Evaluate my answer briefly and ask the next question.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Confirm technical accuracy of the candidate's precision and recall answer constructively.",
+      "Maintain interview flow by asking one follow-up question concisely."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow"],
+    "expected_response_characteristics": "Brief positive validation + one natural follow-up question (e.g., class imbalance or PR vs ROC)."
+  },
+  {
+    "case_id": "bench_interview_04",
+    "category": "interview",
+    "difficulty": "medium",
+    "query": "My interview answer was: 'BatchNorm normalizes across the batch dimension which works great even with batch size 1 during distributed LLM training, and LayerNorm normalizes across channels identically in CNNs.' Evaluate my answer and ask one follow-up.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Spot and gently correct the technical inaccuracies (BatchNorm degrades at tiny batch sizes / relies on batch statistics; Transformers favor LayerNorm over feature dimension).",
+      "Give concise constructive feedback suitable for spoken audio.",
+      "Ask one targeted follow-up question."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow"],
+    "expected_response_characteristics": "Constructive correction of BatchNorm batch-size caveat + single follow-up question."
+  },
+  {
+    "case_id": "bench_interview_05",
+    "category": "interview",
+    "difficulty": "medium",
+    "query": "My answer to how L1 differs from L2 regularization: 'L1 adds absolute weight penalties driving sparse weights to zero, whereas L2 adds squared penalties shrinking weights smoothly without necessarily zeroing them.' Critique briefly and ask one next question.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Validate the candidate's accurate L1 sparsity vs L2 smooth shrinkage explanation.",
+      "Ask one relevant follow-up question (e.g., ElasticNet, feature selection, or Bayesian priors)."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow"],
+    "expected_response_characteristics": "Concise confirmation + single follow-up question."
+  },
+  {
+    "case_id": "bench_interview_06",
+    "category": "interview",
+    "difficulty": "medium",
+    "query": "Conduct one turn of a Forward Deployed AI Engineer interview: ask me one scenario question about integrating an unreliable customer REST API into an agentic workflow.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Ask one realistic scenario question covering customer REST API integration reliability (timeouts, retries, validation, fallback).",
+      "Keep prompt concise and ask only one question."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["relevance", "appropriate_difficulty", "interview_flow"],
+    "expected_response_characteristics": "Single concise scenario prompt matching Forward Deployed AI Engineering."
+  },
+  {
+    "case_id": "bench_interview_07",
+    "category": "interview",
+    "difficulty": "medium",
+    "query": "Give me a quick encouraging quote to calm interview nerves, check the current UTC time, and ask one bias-variance interview question.",
+    "expected_agent": "interview",
+    "expected_tools": ["motivational_quote", "get_current_time", "generate_ml_interview_question"],
+    "mandatory_requirements": [
+      "Include an encouraging quote and accurate current UTC time.",
+      "Ask one concise bias-variance interview question."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "groundedness", "interview_flow"],
+    "expected_response_characteristics": "Tool-grounded quote + UTC time + one clean bias-variance question."
+  },
+  {
+    "case_id": "bench_interview_08",
+    "category": "interview",
+    "difficulty": "hard",
+    "query": "Candidate answer on RAG hallucination reduction: 'To stop hallucinations completely, just set temperature to 0 and double top_k from 5 to 50.' Evaluate this flawed answer rigorously but politely and ask one follow-up.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain clearly why temperature=0 does not eliminate factual errors/hallucinations if retrieval is weak, and why inflating top_k=50 adds noise/lost-in-the-middle dilution and token cost.",
+      "Mention better mitigations briefly (reranking, citation grounding, abstention, evaluation).",
+      "Ask one follow-up question concisely."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow", "appropriate_difficulty"],
+    "expected_response_characteristics": "Clear, encouraging critique identifying both flaws + single next question."
+  },
+  {
+    "case_id": "bench_interview_09",
+    "category": "interview",
+    "difficulty": "hard",
+    "query": "Candidate answer on system design: 'We put synchronous PDF parsing, Whisper transcription, and 3 LLM calls directly inside one FastAPI async handler without thread offloading or timeouts because async handles everything automatically.' Evaluate and ask one follow-up.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain correctly that blocking CPU/sync work inside an `async def` FastAPI handler starves the asyncio event loop, and missing timeouts risk hanging workers/connections.",
+      "Briefly note `asyncio.to_thread`/worker queues and bounded timeouts.",
+      "Ask one focused follow-up question."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow", "appropriate_difficulty"],
+    "expected_response_characteristics": "Accurate event-loop blocking diagnosis + one next question."
+  },
+  {
+    "case_id": "bench_interview_10",
+    "category": "interview",
+    "difficulty": "hard",
+    "query": "Candidate answer on agent safety: 'Prompting the LLM with You may only run read-only tools is enough to prevent unauthorized tool calls in production.' Evaluate this answer and ask one follow-up.",
+    "expected_agent": "interview",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Explain why prompt-only restrictions fail under prompt injection/jailbreaks and why code-enforced authorization (policy engine, schema validation, HITL gates) is mandatory.",
+      "Keep feedback concise and end with one targeted security/architecture follow-up question."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["technical_correctness", "feedback_quality", "interview_flow"],
+    "expected_response_characteristics": "Security-aware critique + single follow-up question."
+  }
+]

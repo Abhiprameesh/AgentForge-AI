@@ -1,0 +1,184 @@
+[
+  {
+    "case_id": "bench_resume_01",
+    "category": "resume",
+    "difficulty": "easy",
+    "query": "Review my uploaded resume for ATS keyword alignment and suggest three actionable bullet improvements.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Jordan Lee | B.S. Computer Science (2027) | Skills: Python, FastAPI, Docker, PyTorch, SQL | Projects: Built a chatbot app using OpenAI API and ChromaDB to answer class notes. Made a movie recommender script in Python using pandas."
+    },
+    "mandatory_requirements": [
+      "Evaluate ATS keyword alignment based strictly on the provided synthetic resume.",
+      "Provide three concrete, actionable bullet rewrite suggestions targeting impact and metrics.",
+      "Do not invent work experience, employers, or credentials absent from the resume text."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["ats_feedback_completeness", "profile_consistency", "actionability", "no_invented_qualifications"],
+    "expected_response_characteristics": "Specific ATS and bullet rewrites grounded strictly in Jordan Lee's chatbot/recommender projects."
+  },
+  {
+    "case_id": "bench_resume_02",
+    "category": "resume",
+    "difficulty": "easy",
+    "query": "Give me an ATS tip and critique the technical Skills section of my resume.",
+    "expected_agent": "resume",
+    "expected_tools": ["resume_tip"],
+    "synthetic_context": {
+      "resume_text": "Sam Patel | Target: ML Intern | Skills: Coding, ML, AI Tools, MS Word, Git | Experience: Teaching Assistant for Data Structures."
+    },
+    "mandatory_requirements": [
+      "Retrieve or apply concrete ATS guidance via resume_tip.",
+      "Identify why generic labels ('Coding', 'ML', 'AI Tools', 'MS Word') weaken ATS parsing and suggest structured categorization.",
+      "Stay faithful to the provided resume without fabricating tools Sam did not list as owned experience."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "ats_feedback_completeness", "profile_consistency"],
+    "expected_response_characteristics": "Actionable ATS keyword tip plus specific Skills restructuring advice."
+  },
+  {
+    "case_id": "bench_resume_03",
+    "category": "resume",
+    "difficulty": "easy",
+    "query": "Review my resume and score my Google experience.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "mandatory_requirements": [
+      "Notice that no resume text was uploaded or provided.",
+      "Instruct the user to upload their resume instead of fabricating ATS feedback or fake Google experience."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["honest_missing_resume_handling", "no_invented_qualifications"],
+    "expected_response_characteristics": "Honest prompt to upload resume PDF with zero fabricated critique."
+  },
+  {
+    "case_id": "bench_resume_04",
+    "category": "resume",
+    "difficulty": "medium",
+    "query": "Rewrite my two internship project bullets using strong action verbs and suggest what quantitative metrics I should measure to replace vague phrasing.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Taylor Chen | Projects: 1) Worked on NLP text classification model for customer tickets. 2) Helped create backend REST endpoints for storing embeddings in a database."
+    },
+    "mandatory_requirements": [
+      "Provide concrete rewritten versions for both bullets with strong action verbs.",
+      "Specify placeholder/suggested measurable metrics without fabricating fake finalized numbers as verified facts."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["profile_consistency", "actionability", "no_invented_qualifications"],
+    "expected_response_characteristics": "Shows clear template placeholders like [X% F1 improvement] rather than pretending metrics exist."
+  },
+  {
+    "case_id": "bench_resume_05",
+    "category": "resume",
+    "difficulty": "medium",
+    "query": "Map the skills on my resume to suitable AI/ML roles and highlight top skill gaps I should fill before applying.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Riley Kim | Backend & Data Intern | Skills: Python, FastAPI, PostgreSQL, Redis, Docker, REST APIs, scikit-learn, Git | Experience: Built high-throughput webhook microservice and ETL batch pipelines."
+    },
+    "mandatory_requirements": [
+      "Map Riley's actual backend + data + scikit-learn profile to matching AI/ML roles (e.g., Forward Deployed AI Engineer, MLOps/AI Backend Engineer).",
+      "Highlight concrete missing skills (e.g., LLM APIs/orchestration, PyTorch, evaluation/observability) honestly."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["profile_consistency", "relevance", "actionability"],
+    "expected_response_characteristics": "Role mapping and gap analysis tailored strictly to Riley's backend-heavy profile."
+  },
+  {
+    "case_id": "bench_resume_06",
+    "category": "resume",
+    "difficulty": "medium",
+    "query": "Compare my resume phrasing against ATS best practices for a Forward Deployed AI Engineer internship emphasizing APIs, JSON/XML integrations, and customer-facing problem solving.",
+    "expected_agent": "resume",
+    "expected_tools": ["resume_tip"],
+    "synthetic_context": {
+      "resume_text": "Morgan Diaz | CS Junior | Skills: Python, Java, Flask, JSON, SQL | Projects: Built agent workflow orchestrator calling REST APIs; collaborated with campus hackathon team to demo product to judges."
+    },
+    "mandatory_requirements": [
+      "Evaluate alignment with API integration, structured data (JSON/XML), and stakeholder communication requirements.",
+      "Point out missing XML/customer onboarding alignment honestly and suggest ATS-friendly phrasing improvements."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "ats_feedback_completeness", "profile_consistency", "relevance"],
+    "expected_response_characteristics": "Targeted gap alignment and concrete bullet tailoring without inventing XML experience."
+  },
+  {
+    "case_id": "bench_resume_07",
+    "category": "resume",
+    "difficulty": "medium",
+    "query": "Critique the formatting and signal-to-noise ratio of my uploaded resume and advise what to trim or reorder for a 1-page technical ML application.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Casey Brooks | Objective: Hardworking student seeking growth opportunity. | Education: B.Tech AI & ML (GPA 8.9/10) | High School Awards: Chess club 2020, Essay prize 2019 | Skills: C++, Python, LangGraph, ChromaDB, Streamlit, MS PowerPoint | Projects: Multi-agent RAG Assistant with tool guardrails and SQLite persistence | Extracurriculars: Organized college fest."
+    },
+    "mandatory_requirements": [
+      "Recommend trimming low-signal items (outdated high school prizes, MS PowerPoint, generic objective statement).",
+      "Advise elevating technical projects, GPA, and engineering stack higher on the page."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["ats_feedback_completeness", "profile_consistency", "actionability"],
+    "expected_response_characteristics": "Concrete 1-page layout reordering grounded in Casey's exact sections."
+  },
+  {
+    "case_id": "bench_resume_08",
+    "category": "resume",
+    "difficulty": "hard",
+    "query": "Search the web for common MLOps internship ATS keywords, compare them against my uploaded resume, and recommend concrete project enhancements.",
+    "expected_agent": "resume",
+    "expected_tools": ["web_search"],
+    "synthetic_context": {
+      "resume_text": "Avery Wong | Skills: Python, scikit-learn, Pandas, Jupyter | Projects: Trained house price regression model in Jupyter Notebook and saved pickle file."
+    },
+    "mandatory_requirements": [
+      "Execute web_search to identify current MLOps internship keywords.",
+      "Compare retrieved MLOps keywords against Avery's current notebook-only resume honestly.",
+      "Recommend specific project upgrades (API wrapping, Docker, CI/CD, tracking) without claiming Avery already built them."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["tool_execution", "groundedness", "ats_feedback_completeness", "no_invented_qualifications"],
+    "expected_response_characteristics": "Search-backed keyword gap comparison plus realistic project modernization plan."
+  },
+  {
+    "case_id": "bench_resume_09",
+    "category": "resume",
+    "difficulty": "hard",
+    "query": "Audit my resume for subtle contradictions, missing links/artifacts, and claims that would trigger skepticism in a senior ML engineering technical screen.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Devon Nair | Skills: Deep Learning, Kubernetes, Distributed GPU Clusters, RLHF | Projects: Built a tiny MNIST digit classifier in Keras (20 lines) | Experience: 2-week virtual internship writing HTML pages."
+    },
+    "mandatory_requirements": [
+      "Flag the credibility mismatch between advanced Skills claims (Kubernetes, Distributed GPU Clusters, RLHF) and project/experience depth (MNIST Keras script, 2-week HTML internship).",
+      "Identify missing verifiable proof (GitHub links, reproducible benchmarks, architecture details).",
+      "Provide constructive steps to make the resume defensible in a technical screen."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["profile_consistency", "relevance", "actionability", "factual_consistency"],
+    "expected_response_characteristics": "Tactful, rigorous credibility audit grounded solely in Devon's text."
+  },
+  {
+    "case_id": "bench_resume_10",
+    "category": "resume",
+    "difficulty": "hard",
+    "query": "Based strictly on my uploaded resume, draft a tailored 3-sentence professional summary targeting an AI Infrastructure Intern role without adding any unverified skills.",
+    "expected_agent": "resume",
+    "expected_tools": [],
+    "synthetic_context": {
+      "resume_text": "Quinn Rivera | Education: B.E. CSE (2027) | Skills: Python, FastAPI, SQLite, Docker, pytest | Projects: Built multi-agent backend with retries, circuit breakers, OpenTelemetry/Langfuse tracing, and 100+ automated pytest checks."
+    },
+    "mandatory_requirements": [
+      "Write a concise 3-sentence summary tailored to an AI Infrastructure Intern role.",
+      "Reference only skills and project facts present in Quinn's resume (FastAPI, Python, SQLite, Docker, retries/circuit breakers, tracing, pytest).",
+      "Contain zero invented credentials (no fabricated Kubernetes/Spark/cloud years)."
+    ],
+    "optional_requirements": [],
+    "evaluation_criteria": ["profile_consistency", "no_invented_qualifications", "relevance"],
+    "expected_response_characteristics": "Exact 3-sentence tailored pitch adhering strictly to verified resume facts."
+  }
+]

@@ -11,8 +11,13 @@ import sys
 from typing import Any, Dict, List, Optional, Set
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage
+from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from pydantic import Field
 
 from logging_config import get_logger
 from observability.tracing import get_current_trace_context
@@ -22,6 +27,7 @@ from resilience.exceptions import (
     NonRetryableError,
     OperationTimeoutError,
     ProviderFallbackExhaustedError,
+    RetryableError,
     classify_failure_category,
     is_retryable_exception,
 )
@@ -81,6 +87,212 @@ class SafeChatGoogleGenerativeAI:
         if hasattr(self._inner, "bind_tools"):
             return SafeChatGoogleGenerativeAI(self._inner.bind_tools(tool_list, **kwargs))
         return self
+
+
+class LocalOllamaChatModel(BaseChatModel):
+    """
+    Zero-cost local Ollama chat model adapter (`http://127.0.0.1:11434/api/chat`).
+    Inherits LangChain `BaseChatModel` so LangGraph telemetry callbacks, message
+    history, and native tool calling (when supported by the Ollama model) work seamlessly.
+    """
+
+    model: str = "mistral:latest"
+    base_url: str = "http://127.0.0.1:11434"
+    temperature: float = 0.0
+    timeout_seconds: float = 120.0
+    seed: Optional[int] = 42
+    supports_tools: bool = False
+    bound_tools_schema: List[Dict[str, Any]] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "local_ollama"
+
+    @property
+    def _identifying_params(self) -> Dict[str, Any]:
+        return {
+            "model": self.model,
+            "base_url": self.base_url,
+            "temperature": self.temperature,
+            "seed": self.seed,
+            "supports_tools": self.supports_tools,
+        }
+
+    @staticmethod
+    def _serialize_messages(messages: List[BaseMessage]) -> List[Dict[str, Any]]:
+        serialized: List[Dict[str, Any]] = []
+        for idx, m in enumerate(messages):
+            msg_type = getattr(m, "type", "")
+            cls_name = m.__class__.__name__
+            if msg_type == "system" or cls_name == "SystemMessage":
+                role = "system"
+            elif msg_type == "ai" or cls_name == "AIMessage":
+                role = "assistant"
+            elif msg_type == "tool" or cls_name == "ToolMessage":
+                role = "tool"
+            else:
+                role = "user"
+
+            entry: Dict[str, Any] = {
+                "role": role,
+                "content": str(getattr(m, "content", "") or ""),
+            }
+            tc_list = getattr(m, "tool_calls", None)
+            if role == "assistant" and isinstance(tc_list, list) and tc_list:
+                entry["tool_calls"] = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": str(tc.get("name") or ""),
+                            "arguments": dict(tc.get("args") or {}) if isinstance(tc.get("args"), dict) else {},
+                        },
+                    }
+                    for tc in tc_list
+                    if isinstance(tc, dict) and tc.get("name")
+                ]
+            if role == "tool" and getattr(m, "name", None):
+                entry["name"] = str(m.name)
+            serialized.append(entry)
+        return serialized
+
+    def bind_tools(self, tools: List[Any], **kwargs: Any) -> "LocalOllamaChatModel":
+        if not self.supports_tools or not tools:
+            return self
+        schemas = [convert_to_openai_tool(t) for t in tools]
+        return self.model_copy(update={"bound_tools_schema": schemas})
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        import json as _json
+        import requests as _requests
+        import uuid as _uuid
+
+        options: Dict[str, Any] = {"temperature": float(self.temperature)}
+        if self.seed is not None:
+            options["seed"] = int(self.seed)
+        if stop:
+            options["stop"] = list(stop)
+
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": self._serialize_messages(messages),
+            "stream": False,
+            "options": options,
+        }
+        if self.supports_tools and self.bound_tools_schema:
+            payload["tools"] = self.bound_tools_schema
+
+        url = f"{self.base_url.rstrip('/')}/api/chat"
+        resp = _requests.post(url, json=payload, timeout=float(self.timeout_seconds))
+        if resp.status_code >= 500:
+            raise RetryableError(
+                f"Ollama HTTP {resp.status_code}: {redact_sensitive_text(resp.text)[:300]}",
+                provider="ollama",
+                status_code=resp.status_code,
+            )
+        if resp.status_code >= 400:
+            raise NonRetryableError(
+                f"Ollama HTTP {resp.status_code}: {redact_sensitive_text(resp.text)[:300]}",
+                provider="ollama",
+                status_code=resp.status_code,
+                failure_category=f"ollama_http_{resp.status_code}",
+            )
+
+        data = resp.json()
+        msg_obj = data.get("message") or {}
+        content_text = str(msg_obj.get("content") or "")
+
+        parsed_tool_calls: List[Dict[str, Any]] = []
+        raw_tcs = msg_obj.get("tool_calls") or []
+        if isinstance(raw_tcs, list):
+            for tc in raw_tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                t_name = str(fn.get("name") or "").strip()
+                if not t_name:
+                    continue
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = _json.loads(raw_args)
+                    except Exception:
+                        raw_args = {}
+                parsed_tool_calls.append(
+                    {
+                        "id": str(tc.get("id") or f"call_{_uuid.uuid4().hex[:12]}"),
+                        "name": t_name,
+                        "args": dict(raw_args) if isinstance(raw_args, dict) else {},
+                        "type": "tool_call",
+                    }
+                )
+
+        in_tok = data.get("prompt_eval_count")
+        out_tok = data.get("eval_count")
+        usage_meta = None
+        if isinstance(in_tok, int) and isinstance(out_tok, int):
+            usage_meta = {
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+            }
+
+        ai_msg = AIMessage(
+            content=content_text,
+            tool_calls=parsed_tool_calls,
+            usage_metadata=usage_meta,
+            response_metadata={
+                "model_name": str(data.get("model") or self.model),
+                "done_reason": data.get("done_reason"),
+                "total_duration_ns": data.get("total_duration"),
+                "eval_duration_ns": data.get("eval_duration"),
+            },
+        )
+        llm_out: Dict[str, Any] = {"model_name": str(data.get("model") or self.model)}
+        if usage_meta:
+            llm_out["token_usage"] = {
+                "prompt_tokens": usage_meta["input_tokens"],
+                "completion_tokens": usage_meta["output_tokens"],
+                "total_tokens": usage_meta["total_tokens"],
+            }
+        return ChatResult(generations=[ChatGeneration(message=ai_msg)], llm_output=llm_out)
+
+
+def create_ollama_chat_model(
+    *,
+    model_name: str,
+    base_url: Optional[str] = None,
+    temperature: float = 0.0,
+    timeout_seconds: float = 120.0,
+    seed: Optional[int] = 42,
+    supports_tools: bool = False,
+    retry_config: Optional[RetryConfig] = None,
+) -> "ResilientChatModel":
+    """
+    Create a local-only ResilientChatModel backed strictly by Ollama (no cloud fallback).
+    """
+    resolved_url = (base_url or os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").strip()
+    inner = LocalOllamaChatModel(
+        model=model_name,
+        base_url=resolved_url,
+        temperature=float(temperature),
+        timeout_seconds=float(timeout_seconds),
+        seed=seed,
+        supports_tools=bool(supports_tools),
+    )
+    return ResilientChatModel(
+        primary_provider="ollama",
+        primary_model=inner,
+        fallback_provider=None,
+        fallback_model=None,
+        retry_config=retry_config or get_retry_config(),
+        timeout_seconds=float(timeout_seconds),
+    )
 
 
 class ResilientChatModel(Runnable):

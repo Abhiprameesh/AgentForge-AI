@@ -685,6 +685,58 @@ HITL_AUDIT_LOG_ENABLED=true
 
 ---
 
+## 📊 Real-World Benchmarking & Performance Evaluation (Milestone 1)
+
+AgentForge-AI includes an isolated benchmarking harness under **`benchmarks/`** (separate from `backend/evaluation/`) to measure real-world specialist performance, reliability, latency, token usage, cost provenance, and ablation impact without leaking private data or altering production state.
+
+### 1. Benchmark Architecture & Dataset (`benchmarks/`)
+*   **50 Public/Synthetic Tasks (`benchmarks/datasets/`):**
+    *   `career_tasks.json` (15 tasks)
+    *   `research_tasks.json` (15 tasks)
+    *   `resume_tasks.json` (10 tasks)
+    *   `interview_tasks.json` (10 tasks)
+    *   All datasets are SHA-256 checksummed (`compute_dataset_checksum`) and contain zero real user resumes or credentials.
+*   **Three-Layer Metric Separation (`benchmarks/metrics.py`):**
+    1.  **Verified Objective Results:** Deterministic requirement completion, routing accuracy, tool selection & execution rates, avg/P50/P95 latency, LLM/tool call counts, and token/cost totals (`Unavailable` when provider metadata or verified pricing is absent).
+    2.  **Automated Evaluation Estimates:** Independent tool-free `BenchmarkJudgeOutput` scores (`benchmarks/evaluators.py`) + Phase 5 runtime scores, clearly marked as non-ground-truth estimates.
+    3.  **Human-Reviewed Metrics:** Optional `HumanReviewRecord` coverage & scores kept separate from automated scores.
+*   **Controlled Ablation Modes (`benchmarks/runner.py`):** `full`, `no_rag`, `no_eval_refinement`, `no_memory`.
+*   **Immutable Artifacts (`benchmarks/results/<run_id>/`):** `results.jsonl`, `summary.json`, `summary.csv`, `cases.csv`, 13-section `report.md`, Pillow PNG charts under `charts/`, and append-only `benchmarks/results/history.jsonl`.
+*   **Dedicated Dashboard (`frontend/benchmark_ui.py`):** Rendered in the **📈 Benchmarks** tab of `frontend/app.py` to inspect dataset coverage, discovered model specs (never exposing API keys), run history, and generated reports/charts.
+
+### 2. Strict Zero-Cost Local Ollama Benchmarks
+Live benchmark runs use only installed local Ollama models. They run sequentially (`concurrency=1`), do not call Groq, Gemini, OpenAI, or Tavily, and stop with an error if Ollama is unavailable; there is no cloud fallback. If a local judge cannot run, judge metrics remain unavailable and deterministic evaluation is retained. The 50-case dataset and its existing evaluation methodology are unchanged.
+
+Check the local models before running:
+```powershell
+ollama list
+```
+
+Installed models and approximate memory requirements at last inspection:
+
+| Ollama model | Download size | Estimated RAM for inference |
+|---|---:|---:|
+| `gemma3:4b` | 3.3 GB | ~5.3 GB |
+| `mistral:latest` | 4.4 GB | ~6.7 GB |
+| `llama3:latest` | 4.7 GB | ~7.1 GB |
+
+The estimates are approximate. During the smoke run, Ollama reported Gemma using 2.9 GB on CPU at a 4,096-token context. System RAM and GPU inventory were unavailable, so compare these requirements with the host before selecting a model.
+
+Start with a small local smoke run:
+```powershell
+.venv\Scripts\python -m benchmarks.runner --model ollama_gemma3_4b --smoke --limit 3 --concurrency 1
+```
+
+The 10-case pilot is prepared in [`benchmarks/configs/local_ollama_pilot.json`](benchmarks/configs/local_ollama_pilot.json) and remains unexecuted pending review. Do not start the 50-case run until the pilot has been reviewed.
+
+#### Recorded local smoke result (2026-12-04)
+
+The 3-case Gemma smoke run completed all workflows with no execution errors. Average latency was 119.3 seconds per case; Ollama reported 9,594 tokens total and external API cost was $0. Deterministic completion was 0.0, routing accuracy was 0.6667, and deterministic requirement coverage was 0.5. The local Ollama judge ran for all three cases and returned a mean quality estimate of 1.0; judge scores are estimates, not verified ground truth. The detailed artifacts are in [`benchmarks/results/run_20261204_065057_ollama_gemma3_4b_full_e2c147/`](benchmarks/results/run_20261204_065057_ollama_gemma3_4b_full_e2c147/).
+
+The regression suite passed with external search disabled: `114 passed`. Use the workspace virtual environment (`.venv\Scripts\python.exe`) on Windows. See [benchmarks/README.md](benchmarks/README.md) for the runner options and dataset methodology.
+
+---
+
 ## 💡 Usage Guide
 
 1.  **Define Your Profile:** In the sidebar, select **Resume** and upload a PDF. AgentForge-AI automatically parses your technical experiences, saves your profile, and routes you to the Resume Agent for detailed feedback.

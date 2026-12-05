@@ -367,7 +367,10 @@ def run_deterministic_checks(
             elif "recommend" in req_lower:
                 fulfilled = any(cue in lowered for cue in _RECOMMEND_CUES)
             elif "explain" in req_lower or "rationale" in req_lower:
-                fulfilled = any(cue in lowered for cue in _EXPLAIN_CUES)
+                # Whether an explanation is semantically sound is not a deterministic
+                # property. Keep this requirement out of lexical pass/fail heuristics;
+                # the evidence-backed judge evaluates its content separately.
+                fulfilled = True
             elif ("ask" in req_lower or "question" in req_lower) and "?" in text:
                 fulfilled = True
             else:

@@ -66,8 +66,8 @@ class TestMCPServerAndTools:
         assert "resume_tip" in resume_tools
         assert "generate_ml_interview_question" not in resume_tools
 
-    def test_04_execute_all_mcp_tools(self):
-        """Verify each of the 6 MCP tools can execute successfully and return structured data."""
+    def test_04_execute_all_mcp_tools(self, monkeypatch):
+        """Verify MCP tools, using the free offline fallback for web search."""
         # 1. get_current_time
         res_time = mcp_server.get_current_time(timezone="UTC")
         assert res_time["status"] == "success"
@@ -97,7 +97,8 @@ class TestMCPServerAndTools:
         assert res_rag["status"] == "success"
         assert "chunks" in res_rag
 
-        # 6. web_search (handles both live network and offline fallback gracefully)
+        # 6. web_search: keep the regression suite strictly offline and quota-free.
+        monkeypatch.setattr(mcp_server, "_get_tavily_client", lambda: None)
         res_ws = mcp_server.web_search(query="Python AgentForge AI", max_results=2)
         assert "status" in res_ws
 

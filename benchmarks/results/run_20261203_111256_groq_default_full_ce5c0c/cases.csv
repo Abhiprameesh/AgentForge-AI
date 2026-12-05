@@ -1,0 +1,4 @@
+case_id,category,difficulty,expected_agent,actual_agent,run_status,routing_correct,deterministic_passed,latency_ms,llm_calls,tool_calls,total_tokens,cost_usd,judge_req_coverage,judge_relevance,judge_groundedness
+bench_career_02,career,easy,career,error,failed,False,False,2038.15,0,0,,,,,
+bench_research_02,research,easy,research,error,failed,False,False,1788.73,0,0,,,,,
+bench_interview_03,interview,easy,interview,error,failed,False,False,1565.23,0,0,,,,,
