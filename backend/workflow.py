@@ -51,6 +51,8 @@ class AgentState(TypedDict, total=False):
     session_id: str
     request_id: str
     thread_id: str
+    # Server-verified opaque identity; never included in model prompts.
+    authenticated_user_id: str
     authorization_header: Optional[str]
 
     # Phase 6 HITL approval state
@@ -143,11 +145,12 @@ def _run_specialist_node(
 
     def _execute() -> Dict:
         if not messages:
-            memories = retrieve_agent_memory(agent_name, user_input)
+            user_id = str(state.get("authenticated_user_id") or "")
+            memories = retrieve_agent_memory(agent_name, user_input, user_id=user_id)
             retrieved_chunks: List[str] = []
             rag_status = "not_applicable"
             if use_rag:
-                rag_outcome = retrieve_research_context_status(user_input)
+                rag_outcome = retrieve_research_context_status(user_input, user_id=user_id)
                 rag_status = rag_outcome["status"]
                 retrieved_chunks = rag_outcome["chunks"]
 
@@ -492,6 +495,7 @@ def secure_tool_node(state: AgentState):
                 arguments=tool_args if isinstance(tool_args, dict) else {"_invalid": tool_args},
                 session_id=session_id,
                 request_id=request_id,
+                user_id=str(state.get("authenticated_user_id") or "") or None,
             )
 
         # Preserve verifiable metadata for Phase 5 evaluation without exposing secrets
@@ -670,6 +674,7 @@ def approval_gate_node(state: AgentState, config: RunnableConfig) -> Dict[str, A
         action_name=action_name,
         action_arguments=action_args,
         authorization_header=state.get("authorization_header"),
+        owner_user_id=str(state.get("authenticated_user_id") or "") or None,
     )
 
     interrupt_payload = {
@@ -780,6 +785,7 @@ def consequential_action_node(state: AgentState, config: RunnableConfig) -> Dict
                 arguments=args_copy,
                 session_id=session_id,
                 request_id=request_id,
+                user_id=str(state.get("authenticated_user_id") or "") or None,
             )
 
         custom_exec = _policy_tool_executor
@@ -802,6 +808,7 @@ def consequential_action_node(state: AgentState, config: RunnableConfig) -> Dict
                 thread_id=thread_id,
                 proposed_arguments=action_args,
                 custom_executor=custom_exec,
+                owner_user_id=str(state.get("authenticated_user_id") or "") or None,
             )
     except ApprovalError as exc:
         safe_err = redact_sensitive_text(str(exc))
@@ -952,7 +959,11 @@ def evaluation_node(state: AgentState) -> Dict[str, Any]:
             or eval_result.completion_status in (CompletionStatus.COMPLETED, CompletionStatus.PARTIALLY_COMPLETED)
         )
     ):
-        store_agent_memory(selected_agent, f"User:\n{user_input}\n\nAI:\n{response_text}")
+        store_agent_memory(
+            selected_agent,
+            f"User:\n{user_input}\n\nAI:\n{response_text}",
+            user_id=str(state.get("authenticated_user_id") or ""),
+        )
 
     next_attempt = attempt + 1 if eval_result.refinement_required else attempt
     feedback = eval_result.evaluation_summary if eval_result.refinement_required else ""
@@ -1129,7 +1140,14 @@ class CheckpointedWorkflow:
     """
 
     def __init__(self):
-        self._graph = graph.compile(checkpointer=checkpoint_manager.get_checkpointer())
+        # Defer checkpoint DB initialization until an explicit workflow call.
+        # This keeps imports and isolated unit tests away from production state.
+        self._graph = None
+
+    def _compiled_graph(self):
+        if self._graph is None:
+            self._graph = graph.compile(checkpointer=checkpoint_manager.get_checkpointer())
+        return self._graph
 
     def rebuild(self, *, db_path: Optional[str] = None, force: bool = True) -> None:
         """Reinitialize persistent checkpointer and recompile workflow cleanly."""
@@ -1150,14 +1168,28 @@ class CheckpointedWorkflow:
 
     def invoke(self, input_data: Any, config: Optional[RunnableConfig] = None, **kwargs: Any):
         resolved_cfg = self._ensure_thread_config(input_data, config)
-        return self._graph.invoke(input_data, config=resolved_cfg, **kwargs)
+        user_id = (
+            input_data.get("authenticated_user_id") if isinstance(input_data, dict) else None
+        ) or (resolved_cfg.get("configurable") or {}).get("owner_user_id")
+        if user_id:
+            checkpoint_manager.assert_thread_owner(
+                str(resolved_cfg.get("configurable", {}).get("thread_id") or ""), str(user_id)
+            )
+        return self._compiled_graph().invoke(input_data, config=resolved_cfg, **kwargs)
 
     async def ainvoke(self, input_data: Any, config: Optional[RunnableConfig] = None, **kwargs: Any):
         resolved_cfg = self._ensure_thread_config(input_data, config)
-        return await self._graph.ainvoke(input_data, config=resolved_cfg, **kwargs)
+        user_id = (
+            input_data.get("authenticated_user_id") if isinstance(input_data, dict) else None
+        ) or (resolved_cfg.get("configurable") or {}).get("owner_user_id")
+        if user_id:
+            checkpoint_manager.assert_thread_owner(
+                str(resolved_cfg.get("configurable", {}).get("thread_id") or ""), str(user_id)
+            )
+        return await self._compiled_graph().ainvoke(input_data, config=resolved_cfg, **kwargs)
 
     def __getattr__(self, item: str) -> Any:
-        return getattr(self._graph, item)
+        return getattr(self._compiled_graph(), item)
 
 
 # COMPILE PERSISTENT CHECKPOINTED WORKFLOW

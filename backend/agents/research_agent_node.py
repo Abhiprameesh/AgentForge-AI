@@ -12,7 +12,9 @@ from agent_memory import (
 def research_agent(
     user_input,
     prompt=None,
-    return_chunks=False
+    return_chunks=False,
+    *,
+    user_id: str,
 ):
     if prompt is None:
         prompt = user_input
@@ -20,7 +22,7 @@ def research_agent(
     # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "research",
-        user_input
+        user_input, user_id=user_id
     )
 
     memory_context = "\n".join(
@@ -33,7 +35,7 @@ def research_agent(
 
     try:
         retrieved_chunks = retrieve_research_context(
-            user_input
+            user_input, user_id=user_id
         )
 
         research_context = "\n".join(
@@ -86,7 +88,8 @@ def research_agent(
 
     store_agent_memory(
         "research",
-        important_memory
+        important_memory,
+        user_id=user_id,
     )
 
     # RETURN FOR OBSERVABILITY

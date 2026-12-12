@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     action_name TEXT NOT NULL,
     action_description TEXT NOT NULL,
     action_arguments_json TEXT NOT NULL,
+    owner_user_id TEXT,
     requester_id TEXT,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
@@ -104,6 +105,13 @@ class SQLiteApprovalStore:
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA busy_timeout=5000;")
             conn.executescript(_SCHEMA_SQL)
+            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(approval_requests)").fetchall()}
+            if "owner_user_id" not in columns:
+                # Additive only: legacy rows remain NULL/unassigned and fail closed.
+                conn.execute("ALTER TABLE approval_requests ADD COLUMN owner_user_id TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_approval_owner_status ON approval_requests(owner_user_id, status)"
+            )
             self._conn = conn
             self._active_db_path = target
             return conn
@@ -136,6 +144,7 @@ class SQLiteApprovalStore:
             action_name=row["action_name"],
             action_description=row["action_description"],
             action_arguments=json.loads(row["action_arguments_json"]),
+            owner_user_id=row["owner_user_id"],
             requester_id=row["requester_id"],
             created_at=_parse_dt(row["created_at"]),  # type: ignore[arg-type]
             expires_at=_parse_dt(row["expires_at"]),  # type: ignore[arg-type]
@@ -161,10 +170,10 @@ class SQLiteApprovalStore:
                     """
                     INSERT INTO approval_requests (
                         approval_id, request_id, thread_id, action_name, action_description,
-                        action_arguments_json, requester_id, created_at, expires_at, status,
+                        action_arguments_json, owner_user_id, requester_id, created_at, expires_at, status,
                         risk_level, argument_hash, execution_id, why_required, sanitized_preview_json,
                         decision_by, decision_at, decision_reason, execution_result_summary, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         record.approval_id,
@@ -173,6 +182,7 @@ class SQLiteApprovalStore:
                         record.action_name,
                         record.action_description,
                         json.dumps(record.action_arguments, sort_keys=True, ensure_ascii=True, default=str),
+                        record.owner_user_id,
                         record.requester_id,
                         record.created_at.isoformat(),
                         record.expires_at.isoformat(),
@@ -210,6 +220,7 @@ class SQLiteApprovalStore:
         thread_id: str,
         action_name: str,
         argument_hash: str,
+        owner_user_id: Optional[str] = None,
     ) -> Optional[ApprovalRequestRecord]:
         """Lookup existing approval record for idempotent LangGraph interrupt() replay."""
         with self._lock:
@@ -218,13 +229,16 @@ class SQLiteApprovalStore:
                 """
                 SELECT * FROM approval_requests
                 WHERE thread_id = ? AND action_name = ? AND argument_hash = ?
+                    AND owner_user_id IS ?
                 ORDER BY created_at DESC LIMIT 1;
                 """,
-                (thread_id, action_name, argument_hash),
+                (thread_id, action_name, argument_hash, owner_user_id),
             ).fetchone()
             return self._row_to_record(row) if row is not None else None
 
-    def sweep_expired(self, *, now: Optional[datetime] = None) -> List[ApprovalRequestRecord]:
+    def sweep_expired(
+        self, *, now: Optional[datetime] = None, owner_user_id: Optional[str] = None
+    ) -> List[ApprovalRequestRecord]:
         """Mark all overdue PENDING approvals EXPIRED inside an atomic transaction."""
         ref_now = now or _utc_now()
         expired_records: List[ApprovalRequestRecord] = []
@@ -232,10 +246,16 @@ class SQLiteApprovalStore:
             conn = self._get_conn()
             conn.execute("BEGIN IMMEDIATE;")
             try:
-                rows = conn.execute(
-                    "SELECT * FROM approval_requests WHERE status = ?;",
-                    (ApprovalStatus.PENDING.value,),
-                ).fetchall()
+                if owner_user_id is None:
+                    rows = conn.execute(
+                        "SELECT * FROM approval_requests WHERE status = ?;",
+                        (ApprovalStatus.PENDING.value,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM approval_requests WHERE status=? AND owner_user_id=?;",
+                        (ApprovalStatus.PENDING.value, owner_user_id),
+                    ).fetchall()
                 for row in rows:
                     rec = self._row_to_record(row)
                     if ref_now >= rec.expires_at:
@@ -255,14 +275,26 @@ class SQLiteApprovalStore:
                 raise
         return expired_records
 
-    def list_pending(self, *, thread_id: Optional[str] = None) -> List[ApprovalRequestRecord]:
-        self.sweep_expired()
+    def list_pending(
+        self, *, thread_id: Optional[str] = None, owner_user_id: Optional[str] = None
+    ) -> List[ApprovalRequestRecord]:
+        self.sweep_expired(owner_user_id=owner_user_id)
         with self._lock:
             conn = self._get_conn()
-            if thread_id:
+            if thread_id and owner_user_id:
+                rows = conn.execute(
+                    "SELECT * FROM approval_requests WHERE status=? AND thread_id=? AND owner_user_id=? ORDER BY created_at DESC;",
+                    (ApprovalStatus.PENDING.value, thread_id, owner_user_id),
+                ).fetchall()
+            elif thread_id:
                 rows = conn.execute(
                     "SELECT * FROM approval_requests WHERE status = ? AND thread_id = ? ORDER BY created_at DESC;",
                     (ApprovalStatus.PENDING.value, thread_id),
+                ).fetchall()
+            elif owner_user_id:
+                rows = conn.execute(
+                    "SELECT * FROM approval_requests WHERE status=? AND owner_user_id=? ORDER BY created_at DESC;",
+                    (ApprovalStatus.PENDING.value, owner_user_id),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -310,6 +342,7 @@ class SQLiteApprovalStore:
         target_status: ApprovalStatus,
         decision_by: Optional[str],
         decision_reason: Optional[str],
+        expected_owner_user_id: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> ApprovalRequestRecord:
         """
@@ -329,6 +362,10 @@ class SQLiteApprovalStore:
                     (approval_id,),
                 ).fetchone()
                 if row is None:
+                    conn.execute("COMMIT;")
+                    raise ApprovalNotFoundError(approval_id)
+
+                if expected_owner_user_id is not None and row["owner_user_id"] != expected_owner_user_id:
                     conn.execute("COMMIT;")
                     raise ApprovalNotFoundError(approval_id)
 
@@ -360,7 +397,8 @@ class SQLiteApprovalStore:
                     """
                     UPDATE approval_requests
                     SET status = ?, decision_by = ?, decision_at = ?, decision_reason = ?, updated_at = ?
-                    WHERE approval_id = ? AND status = ?;
+                    WHERE approval_id = ? AND status = ?
+                      AND (? IS NULL OR owner_user_id = ?);
                     """,
                     (
                         target_status.value,
@@ -370,6 +408,8 @@ class SQLiteApprovalStore:
                         ref_now.isoformat(),
                         approval_id,
                         ApprovalStatus.PENDING.value,
+                        expected_owner_user_id,
+                        expected_owner_user_id,
                     ),
                 )
                 if cur.rowcount != 1:
@@ -397,6 +437,7 @@ class SQLiteApprovalStore:
         thread_id: str,
         expected_hash: str,
         execution_id: str,
+        expected_owner_user_id: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> ApprovalRequestRecord:
         """
@@ -417,6 +458,9 @@ class SQLiteApprovalStore:
                     raise ApprovalNotFoundError(approval_id)
 
                 rec = self._row_to_record(row)
+                if expected_owner_user_id is not None and rec.owner_user_id != expected_owner_user_id:
+                    conn.execute("COMMIT;")
+                    raise ApprovalNotFoundError(approval_id)
                 if rec.status == ApprovalStatus.EXPIRED or (
                     rec.status in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED) and ref_now >= rec.expires_at
                 ):
@@ -437,7 +481,8 @@ class SQLiteApprovalStore:
                     """
                     UPDATE approval_requests
                     SET status = ?, execution_id = ?, updated_at = ?
-                    WHERE approval_id = ? AND status = ? AND thread_id = ? AND argument_hash = ?;
+                    WHERE approval_id = ? AND status = ? AND thread_id = ? AND argument_hash = ?
+                      AND (? IS NULL OR owner_user_id = ?);
                     """,
                     (
                         ApprovalStatus.EXECUTING.value,
@@ -447,6 +492,8 @@ class SQLiteApprovalStore:
                         ApprovalStatus.APPROVED.value,
                         thread_id,
                         expected_hash,
+                        expected_owner_user_id,
+                        expected_owner_user_id,
                     ),
                 )
                 if cur.rowcount != 1:

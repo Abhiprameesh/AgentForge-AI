@@ -67,6 +67,7 @@ class SecurityAuditEvent:
     failure_category: Optional[str] = None
     duration_ms: Optional[float] = None
     details: Optional[str] = None
+    user_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -101,6 +102,7 @@ class SecurityAuditLogger:
         failure_category: Optional[str] = None,
         duration_ms: Optional[float] = None,
         details: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> SecurityAuditEvent:
         """Record a sanitized audit event and emit structured JSON log."""
         safe_details = redact_sensitive_text(details)[:300] if details else None
@@ -116,6 +118,7 @@ class SecurityAuditLogger:
             failure_category=failure_category,
             duration_ms=round(duration_ms, 2) if duration_ms is not None else None,
             details=safe_details,
+            user_id=redact_sensitive_text(user_id or "")[:64] or None,
         )
 
         with self._lock:

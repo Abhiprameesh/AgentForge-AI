@@ -8,7 +8,9 @@ from agent_memory import (
 def resume_agent(
     user_input,
     prompt=None,
-    resume_text=""
+    resume_text="",
+    *,
+    user_id: str,
 ):
     if prompt is None:
         prompt = user_input
@@ -16,7 +18,7 @@ def resume_agent(
     # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "resume",
-        user_input
+        user_input, user_id=user_id
     )
 
     memory_context = "\n".join(
@@ -64,7 +66,8 @@ def resume_agent(
 
     store_agent_memory(
         "resume",
-        important_memory
+        important_memory,
+        user_id=user_id,
     )
 
     return response.content

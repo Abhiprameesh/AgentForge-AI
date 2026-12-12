@@ -1,7 +1,7 @@
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from langgraph.types import Command
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 import asyncio
 import base64
 from contextlib import asynccontextmanager
@@ -17,10 +17,9 @@ import uuid
 
 # Ensure ffmpeg is in PATH for Whisper on Windows
 if not shutil.which("ffmpeg"):
-    candidate_paths = [
-        r"C:\Users\Abhinand Prameesh\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1.1-full_build\bin"
-    ]
-    candidate_paths.extend(glob.glob(os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin")))
+    candidate_paths = glob.glob(
+        os.path.expanduser(r"~\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\*\bin")
+    )
     for p in candidate_paths:
         if os.path.exists(p) and p not in os.environ.get("PATH", ""):
             os.environ["PATH"] = p + os.pathsep + os.environ["PATH"]
@@ -42,18 +41,12 @@ from approval.schemas import (
     PendingApprovalSummary,
     PendingApprovalsListResponse,
 )
-from checkpointing import checkpoint_manager, generate_thread_id
+from checkpointing import ThreadOwnershipError, checkpoint_manager, generate_thread_id
 from embedding_service import embedding_service
-from research_agent import store_research_paper, client as res_client
+from research_agent import store_research_paper
 from workflow import app_workflow
 
-from vector_memory import (
-    store_memory,
-    retrieve_memory,
-    client as chat_client
-)
-
-from agent_memory import client as agent_client
+from vector_memory import store_memory, retrieve_memory
 
 from profile_memory import (
     save_profile,
@@ -72,12 +65,35 @@ from resilience.timeout import (
     run_sync_with_timeout,
 )
 from security.audit_logger import redact_sensitive_text
+from security.authentication import require_permissions
+from security.identity import AuthenticatedUser
+from security.ownership import get_ownership_registry
+from document_store import get_document_store
+from security.request_context import authenticated_user_context
 from security.policy_engine import policy_engine
 from security.validators import FilesystemSecurityError, filesystem_guard
 
 
 configure_logging()
 logger = get_logger("main")
+
+
+def _assert_thread_owner(thread_id: str, user_id: str) -> None:
+    try:
+        checkpoint_manager.assert_thread_owner(thread_id, user_id)
+    except ThreadOwnershipError as exc:
+        raise HTTPException(status_code=404, detail="Thread or approval not found.") from exc
+
+
+def _analyze_owned_resume(document_id: str, user_id: str) -> str:
+    from tools import analyze_resume
+    with authenticated_user_context(user_id):
+        return analyze_resume.invoke({"document_id": document_id})
+
+
+def _register_owned_thread(request: Request, thread_id: str, user_id: str) -> None:
+    checkpoint_manager.register_thread_owner(thread_id, user_id)
+    get_ownership_registry(request.app).register_thread(thread_id, user_id)
 
 
 @asynccontextmanager
@@ -173,9 +189,10 @@ except Exception as e:
 
 # INPUT MODEL
 class UserInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     message: str | None = None
     audio_data: str | None = None
-    resume_path: str | None = None
+    document_id: str | None = None
     doc_type: str = "Resume"
     session_id: str | None = None
 
@@ -223,9 +240,34 @@ async def health_endpoint():
     }
 
 
+@app.post("/documents")
+async def upload_document_endpoint(
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(require_permissions("documents:write")),
+):
+    content = await file.read(10 * 1024 * 1024 + 1)
+    document_id = get_document_store().save(user.user_id, content, file.filename or "document.pdf")
+    return {"document_id": document_id, "filename": os.path.basename(file.filename or "document.pdf")}
+
+
+@app.delete("/documents/{document_id}")
+async def delete_document_endpoint(
+    document_id: str,
+    user: AuthenticatedUser = Depends(require_permissions("documents:delete")),
+):
+    get_document_store().delete(user.user_id, document_id)
+    return {"status": "deleted", "document_id": document_id}
+
+
 @app.get("/approvals/pending", response_model=PendingApprovalsListResponse)
-async def list_pending_approvals_endpoint(thread_id: str | None = None):
-    summaries = approval_manager.list_pending(thread_id=thread_id)
+async def list_pending_approvals_endpoint(
+    request: Request,
+    thread_id: str | None = None,
+    user: AuthenticatedUser = Depends(require_permissions("approvals:read")),
+):
+    if thread_id:
+        _assert_thread_owner(thread_id, user.user_id)
+    summaries = approval_manager.list_pending(thread_id=thread_id, owner_user_id=user.user_id)
     return PendingApprovalsListResponse(
         count=len(summaries),
         approvals=summaries,
@@ -234,9 +276,16 @@ async def list_pending_approvals_endpoint(thread_id: str | None = None):
 
 
 @app.get("/approvals/{approval_id}", response_model=PendingApprovalSummary)
-async def get_approval_endpoint(approval_id: str):
+async def get_approval_endpoint(
+    approval_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_permissions("approvals:read")),
+):
     try:
-        rec = approval_manager.get_approval(approval_id, refresh_expiry=True)
+        rec = approval_manager.get_approval(approval_id, refresh_expiry=False)
+        _assert_thread_owner(rec.thread_id, user.user_id)
+        if rec.owner_user_id != user.user_id:
+            raise HTTPException(status_code=404, detail="Approval not found.")
         return approval_manager.to_public_summary(rec)
     except ApprovalError as exc:
         raise HTTPException(status_code=exc.http_status, detail=redact_sensitive_text(str(exc)))
@@ -247,26 +296,40 @@ async def approve_action_endpoint(
     approval_id: str,
     request: Request,
     decision_body: ApprovalDecisionRequest | None = None,
+    user: AuthenticatedUser = Depends(require_permissions("approvals:decide")),
 ):
     req_id = str(uuid.uuid4())[:12]
     body = decision_body or ApprovalDecisionRequest()
     auth_header = request.headers.get("authorization")
     timeouts = get_timeout_config()
 
-    with start_request_trace(request_id=req_id, session_id="hitl_approval") as trace_ctx:
+    with start_request_trace(request_id=req_id, session_id="hitl_approval", user_id=user.user_id) as trace_ctx:
         try:
+            target = approval_manager.get_approval(approval_id, refresh_expiry=False)
+            _assert_thread_owner(target.thread_id, user.user_id)
+            if target.owner_user_id != user.user_id:
+                raise HTTPException(status_code=404, detail="Approval not found.")
+            if body.thread_id and body.thread_id != target.thread_id:
+                _assert_thread_owner(body.thread_id, user.user_id)
+                raise HTTPException(status_code=404, detail="Approval not found.")
             approved_rec = approval_manager.approve(
                 approval_id,
-                expected_thread_id=body.thread_id,
+                expected_thread_id=target.thread_id,
                 reason=body.reason,
                 authorization_header=auth_header,
+                verified_principal_id=user.user_id,
             )
         except ApprovalError as exc:
             trace_ctx.record_error(exc.failure_category, exc)
             raise HTTPException(status_code=exc.http_status, detail=redact_sensitive_text(str(exc)))
+        except HTTPException:
+            raise
 
         run_config = {
-            "configurable": {"thread_id": approved_rec.thread_id},
+            "configurable": {
+                "thread_id": approved_rec.thread_id,
+                "owner_user_id": user.user_id,
+            },
             "callbacks": trace_ctx.get_langchain_callbacks(),
             "metadata": trace_ctx.get_langchain_metadata(),
         }
@@ -305,26 +368,40 @@ async def reject_action_endpoint(
     approval_id: str,
     request: Request,
     decision_body: ApprovalDecisionRequest | None = None,
+    user: AuthenticatedUser = Depends(require_permissions("approvals:decide")),
 ):
     req_id = str(uuid.uuid4())[:12]
     body = decision_body or ApprovalDecisionRequest()
     auth_header = request.headers.get("authorization")
     timeouts = get_timeout_config()
 
-    with start_request_trace(request_id=req_id, session_id="hitl_approval") as trace_ctx:
+    with start_request_trace(request_id=req_id, session_id="hitl_approval", user_id=user.user_id) as trace_ctx:
         try:
+            target = approval_manager.get_approval(approval_id, refresh_expiry=False)
+            _assert_thread_owner(target.thread_id, user.user_id)
+            if target.owner_user_id != user.user_id:
+                raise HTTPException(status_code=404, detail="Approval not found.")
+            if body.thread_id and body.thread_id != target.thread_id:
+                _assert_thread_owner(body.thread_id, user.user_id)
+                raise HTTPException(status_code=404, detail="Approval not found.")
             rejected_rec = approval_manager.reject(
                 approval_id,
-                expected_thread_id=body.thread_id,
+                expected_thread_id=target.thread_id,
                 reason=body.reason,
                 authorization_header=auth_header,
+                verified_principal_id=user.user_id,
             )
         except ApprovalError as exc:
             trace_ctx.record_error(exc.failure_category, exc)
             raise HTTPException(status_code=exc.http_status, detail=redact_sensitive_text(str(exc)))
+        except HTTPException:
+            raise
 
         run_config = {
-            "configurable": {"thread_id": rejected_rec.thread_id},
+            "configurable": {
+                "thread_id": rejected_rec.thread_id,
+                "owner_user_id": user.user_id,
+            },
             "callbacks": trace_ctx.get_langchain_callbacks(),
             "metadata": trace_ctx.get_langchain_metadata(),
         }
@@ -356,24 +433,29 @@ async def reject_action_endpoint(
 
 # RESET MEMORY ENDPOINT
 @app.post("/reset-memory")
-async def reset_memory_endpoint(request: Request):
+async def reset_memory_endpoint(
+    request: Request,
+    user: AuthenticatedUser = Depends(require_permissions("memory:reset")),
+):
     request_id = str(uuid.uuid4())[:12]
     auth_header = request.headers.get("authorization")
     try:
         if not hitl_enabled():
             from approval.approval_manager import _default_reset_all_memory_executor
 
-            return _default_reset_all_memory_executor({})
+            return _default_reset_all_memory_executor({"owner_user_id": user.user_id})
 
         thread_id = generate_thread_id()
+        _register_owned_thread(request, thread_id, user.user_id)
         timeouts = get_timeout_config()
-        with start_request_trace(request_id=request_id, session_id="hitl_reset") as trace_ctx:
+        with start_request_trace(request_id=request_id, session_id="hitl_reset", user_id=user.user_id) as trace_ctx:
             wf_input = {
                 "user_input": "Reset all persistent memory and uploaded files.",
                 "user_prompt": "Reset all persistent memory and uploaded files.",
                 "thread_id": thread_id,
                 "request_id": request_id,
                 "session_id": "reset_memory",
+                "authenticated_user_id": user.user_id,
                 "authorization_header": auth_header,
                 "pending_action": {
                     "action_name": "reset_all_memory",
@@ -424,14 +506,19 @@ async def reset_memory_endpoint(request: Request):
 
 # CHAT ENDPOINT
 @app.post("/chat")
-async def chat(user_input: UserInput, request: Request):
+async def chat(
+    user_input: UserInput,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_permissions("chat:write")),
+):
     request_id = str(uuid.uuid4())[:12]
-    session_id = (user_input.session_id or "default").strip() or "default"
+    session_id = get_ownership_registry(request.app).establish_session(user.user_id, user_input.session_id)
     thread_id = generate_thread_id()
+    _register_owned_thread(request, thread_id, user.user_id)
     auth_header = request.headers.get("authorization")
     timeouts = get_timeout_config()
 
-    with start_request_trace(request_id=request_id, session_id=session_id) as trace_ctx:
+    with start_request_trace(request_id=request_id, session_id=session_id, user_id=user.user_id) as trace_ctx:
         try:
             # Handle Audio Input with bounded timeout
             if user_input.audio_data and whisper_model:
@@ -478,13 +565,20 @@ async def chat(user_input: UserInput, request: Request):
                     "observability": trace_ctx.build_observability_summary(),
                 }
 
-            # Load persistent user profile
-            profile_data = load_profile()
+            document_path = (
+                get_document_store().resolve(user.user_id, user_input.document_id)
+                if user_input.document_id
+                else None
+            )
+
+            # Only this authenticated user's profile is addressable.
+            profile_data = load_profile(user.user_id)
 
             # Retrieve semantic memories (Offloaded to DB worker thread)
             relevant_memories = await asyncio.to_thread(
                 retrieve_memory,
-                user_input.message
+                user_input.message,
+                user_id=user.user_id,
             )
 
             memory_context = "\n".join(relevant_memories) if relevant_memories else ""
@@ -498,7 +592,7 @@ async def chat(user_input: UserInput, request: Request):
             resume_text = ""
             pending_profile_action = None
 
-            if user_input.resume_path:
+            if document_path:
                 with trace_ctx.observe(
                     "document_ingest",
                     as_type="span",
@@ -506,7 +600,7 @@ async def chat(user_input: UserInput, request: Request):
                 ) as doc_span:
                     try:
                         safe_doc_path = policy_engine.validate_file_access(
-                            user_input.resume_path,
+                            document_path,
                             operation="chat_document_ingest",
                             agent_name="system",
                             session_id=session_id,
@@ -529,7 +623,7 @@ async def chat(user_input: UserInput, request: Request):
 
                     if user_input.doc_type == "Research Paper":
                         try:
-                            await asyncio.to_thread(store_research_paper, safe_doc_path)
+                            await asyncio.to_thread(store_research_paper, safe_doc_path, user_id=user.user_id)
                         except Exception as e:
                             trace_ctx.record_error("research_ingestion_error", e, span=doc_span)
                             logger.warning(
@@ -540,8 +634,9 @@ async def chat(user_input: UserInput, request: Request):
                         from tools import analyze_resume
 
                         resume_text = await asyncio.to_thread(
-                            analyze_resume.invoke,
-                            {"file_path": safe_doc_path}
+                            _analyze_owned_resume,
+                            user_input.document_id,
+                            user.user_id,
                         )
 
                         # Dynamically extract career interest and skills only when a new resume is uploaded
@@ -594,11 +689,11 @@ async def chat(user_input: UserInput, request: Request):
                                 profile_data["resume_hash"] = current_resume_hash
                                 profile_data["career_interest"] = candidate_career
                                 profile_data["skills"] = candidate_skills
-                                save_profile(profile_data)
+                                save_profile(profile_data, user.user_id)
             else:
                 pending_profile_action = None
 
-            if not user_input.resume_path or user_input.doc_type == "Research Paper":
+            if not document_path or user_input.doc_type == "Research Paper":
                 pending_profile_action = None
 
             # Run LangGraph workflow under deadline accounting for LLM & tool hops & checkpointing
@@ -622,6 +717,7 @@ async def chat(user_input: UserInput, request: Request):
                 "evaluation_attempt": 0,
                 "evaluation_history": [],
                 "session_id": session_id,
+                "authenticated_user_id": user.user_id,
                 "request_id": request_id,
                 "thread_id": thread_id,
                 "authorization_header": auth_header,
@@ -654,6 +750,7 @@ async def chat(user_input: UserInput, request: Request):
                     "audio_status": "skipped",
                     "request_id": request_id,
                     "thread_id": thread_id,
+                    "session_id": session_id,
                     "observability": trace_ctx.build_observability_summary(),
                 }
             except Exception as wf_err:
@@ -672,6 +769,7 @@ async def chat(user_input: UserInput, request: Request):
                     "status": "PENDING_APPROVAL",
                     "approval_id": approval_id,
                     "thread_id": thread_id,
+                    "session_id": session_id,
                     "approval": pub_summary,
                     "response": (
                         f"Human approval is required before executing '{pub_summary.get('action_name', 'consequential action')}'. "
@@ -718,7 +816,7 @@ async def chat(user_input: UserInput, request: Request):
             AI Response:
             {response_text}
             """
-                await asyncio.to_thread(store_memory, important_memory)
+                await asyncio.to_thread(store_memory, important_memory, user_id=user.user_id)
 
             # Generate Audio Response with Edge-TTS (circuit breaker + retries + timeout)
             audio_response_b64 = None
@@ -794,10 +892,14 @@ async def chat(user_input: UserInput, request: Request):
                 "transcribed_text": user_input.message if user_input.audio_data else None,
                 "request_id": request_id,
                 "thread_id": thread_id,
+                "session_id": session_id,
                 "approval": workflow_result.get("approval_summary"),
                 "evaluation": eval_summary_data,
                 "observability": obs_summary,
             }
+
+        except HTTPException:
+            raise
 
         except Exception as e:
             trace_ctx.execution_status = "error"

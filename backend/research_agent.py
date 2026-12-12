@@ -5,7 +5,6 @@ import threading
 import time
 from typing import Any, Dict, List
 
-import chromadb
 from pypdf import PdfReader
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +12,7 @@ if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
 from embedding_service import embedding_service
+from chroma_store import get_persistent_client
 from logging_config import get_logger
 from observability.tracing import get_current_trace_context
 from resilience.exceptions import OperationTimeoutError, RAGRetrievalError
@@ -21,21 +21,22 @@ from resilience.timeout import get_timeout_config, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
 from security.policy_engine import policy_engine
 from security.validators import FilesystemSecurityError, sanitize_untrusted_text
+from security.ownership import validate_owner_id
 
 
 logger = get_logger("research_agent")
 
 # Reuse single shared SentenceTransformer instance (compatibility alias preserved for tests)
-embedding_model = embedding_service.get_model()
+embedding_model = None
 
 # Persistent ChromaDB with absolute path & thread-safety lock
 DB_PATH = os.path.join(current_dir, "research_db")
-client = chromadb.PersistentClient(path=DB_PATH)
 _DB_LOCK = threading.RLock()
 
 
 def get_collection():
     with _DB_LOCK:
+        client = get_persistent_client("AGENTFORGE_RESEARCH_DB_PATH", DB_PATH)
         return client.get_or_create_collection(name="research_papers")
 
 
@@ -76,7 +77,8 @@ def chunk_text(text, chunk_size=500):
 
 
 # Store research paper (skips if already ingested; validates path security and timeout)
-def store_research_paper(file_path):
+def store_research_paper(file_path, *, user_id: str):
+    owner = validate_owner_id(user_id)
     safe_path = policy_engine.validate_file_access(
         file_path,
         operation="store_research_paper",
@@ -94,14 +96,14 @@ def store_research_paper(file_path):
     def _ingest_sync():
         try:
             with open(safe_path, "rb") as f:
-                file_hash = hashlib.md5(f.read()).hexdigest()
+                file_hash = hashlib.sha256(f.read()).hexdigest()
         except Exception:
             file_hash = os.path.basename(safe_path)
 
         col = get_collection()
         try:
             with _DB_LOCK:
-                existing = col.get(ids=[f"{file_hash}_0"])
+                existing = col.get(ids=[f"{owner}_{file_hash}_0"], where={"owner_id": owner})
             if existing and existing.get("ids") and len(existing["ids"]) > 0:
                 return
         except Exception:
@@ -120,7 +122,8 @@ def store_research_paper(file_path):
                 col.add(
                     documents=[chunk],
                     embeddings=[embedding],
-                    ids=[f"{file_hash}_{idx}"]
+                    ids=[f"{owner}_{file_hash}_{idx}"],
+                    metadatas=[{"owner_id": owner, "visibility": "private"}],
                 )
 
     run_sync_with_timeout(
@@ -130,11 +133,12 @@ def store_research_paper(file_path):
     )
 
 
-def retrieve_research_context_status(query: str, n_results: int = 3) -> Dict[str, Any]:
+def retrieve_research_context_status(query: str, n_results: int = 3, *, user_id: str) -> Dict[str, Any]:
     """
     Retrieve relevant research paper passages while explicitly distinguishing
     empty matches from ChromaDB/embedding/timeout failures.
     """
+    owner = validate_owner_id(user_id)
     trace_ctx = get_current_trace_context()
     start = time.perf_counter()
 
@@ -161,7 +165,8 @@ def retrieve_research_context_status(query: str, n_results: int = 3) -> Dict[str
         with _DB_LOCK:
             results = get_collection().query(
                 query_embeddings=[query_embedding],
-                n_results=max(1, min(int(n_results), 10))
+                n_results=max(1, min(int(n_results), 10)),
+                where={"$or": [{"owner_id": owner}, {"visibility": "shared"}]},
             )
         if results and results.get("documents") and len(results["documents"]) > 0:
             return [
@@ -235,8 +240,8 @@ def retrieve_research_context_status(query: str, n_results: int = 3) -> Dict[str
 
 
 # Retrieve relevant chunks (compatible list API with optional raise_on_error)
-def retrieve_research_context(query, n_results=3, raise_on_error: bool = False):
-    outcome = retrieve_research_context_status(query, n_results=n_results)
+def retrieve_research_context(query, n_results=3, raise_on_error: bool = False, *, user_id: str):
+    outcome = retrieve_research_context_status(query, n_results=n_results, user_id=user_id)
     if outcome["status"] in ("error", "unavailable"):
         if raise_on_error:
             raise RAGRetrievalError(
@@ -245,3 +250,14 @@ def retrieve_research_context(query, n_results=3, raise_on_error: bool = False):
             )
         return []
     return outcome["chunks"]
+
+
+def delete_user_research_memory(*, user_id: str) -> int:
+    owner = validate_owner_id(user_id)
+    with _DB_LOCK:
+        collection = get_collection()
+        result = collection.get(where={"owner_id": owner}, include=["metadatas"])
+        ids = list(result.get("ids") or [])
+        if ids:
+            collection.delete(ids=ids, where={"owner_id": owner})
+        return len(ids)

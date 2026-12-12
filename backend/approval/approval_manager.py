@@ -6,7 +6,6 @@ expiry checks, anti-tamper guards, and single-execution consequential dispatch.
 
 from datetime import datetime, timedelta, timezone
 import hmac
-import os
 import secrets
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -33,63 +32,42 @@ from approval.schemas import (
 )
 from logging_config import get_logger
 from security.audit_logger import redact_sensitive_text
+from security.ownership import validate_owner_id
+from security.request_context import authenticated_user_context, get_authenticated_user_id
 
 
 logger = get_logger("approval.manager")
 
 
 def _default_reset_all_memory_executor(_args: Dict[str, Any]) -> Dict[str, Any]:
-    """Actual persistent wipe of all 3 ChromaDB collections, profile JSON, and uploaded PDFs."""
-    from agent_memory import client as agent_client
+    """Remove only the authenticated user's newly scoped records and documents."""
+    user_id = validate_owner_id(_args.get("owner_user_id") or "")
+    from agent_memory import delete_user_agent_memory
     from profile_memory import save_profile
-    from research_agent import client as res_client
-    from security.validators import filesystem_guard
-    from vector_memory import client as chat_client
+    from research_agent import delete_user_research_memory
+    from vector_memory import delete_user_memory
+    from document_store import UserDocumentStore
 
-    for client, name in (
-        (chat_client, "chat_memory"),
-        (agent_client, "agent_memory"),
-        (res_client, "research_papers"),
-    ):
-        try:
-            client.delete_collection(name)
-        except Exception:
-            pass
-        client.get_or_create_collection(name)
-
-    save_profile({})
-
-    removed_files = 0
-    upload_dir = filesystem_guard.upload_dir
-    if os.path.isdir(upload_dir):
-        for fname in os.listdir(upload_dir):
-            fpath = os.path.join(upload_dir, fname)
-            if os.path.isfile(fpath):
-                try:
-                    os.remove(fpath)
-                    removed_files += 1
-                except Exception:
-                    pass
-
-    legacy_doc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploaded_document.pdf")
-    if os.path.exists(legacy_doc):
-        try:
-            os.remove(legacy_doc)
-            removed_files += 1
-        except Exception:
-            pass
+    deleted_memories = (
+        delete_user_memory(user_id=user_id)
+        + delete_user_agent_memory(user_id=user_id)
+        + delete_user_research_memory(user_id=user_id)
+    )
+    save_profile({}, user_id)
+    documents = UserDocumentStore().delete_all(user_id)
 
     return {
         "status": "success",
-        "message": f"All memories, vector collections, user profile, and {removed_files} uploaded document(s) reset.",
+        "message": f"Removed {deleted_memories} user memories and {documents} user document(s).",
     }
 
 
 def _default_modify_user_profile_executor(args: Dict[str, Any]) -> Dict[str, Any]:
-    """Update persistent user_profile.json after explicit user approval."""
+    """Update only the profile belonging to the persisted approval owner."""
     from profile_memory import load_profile, save_profile
 
-    current = load_profile()
+    user_id = validate_owner_id(args.get("owner_user_id") or "")
+    current = load_profile(user_id)
     if "career_interest" in args and args["career_interest"]:
         current["career_interest"] = str(args["career_interest"])[:200]
     if "skills" in args and isinstance(args["skills"], list):
@@ -98,38 +76,17 @@ def _default_modify_user_profile_executor(args: Dict[str, Any]) -> Dict[str, Any
         current["resume_hash"] = str(args["resume_hash"])[:128]
     if "resume_uploaded" in args:
         current["resume_uploaded"] = bool(args["resume_uploaded"])
-    save_profile(current)
+    save_profile(current, user_id)
     return {"status": "success", "message": "Persistent user profile updated safely."}
 
 
 def _default_delete_user_document_executor(args: Dict[str, Any]) -> Dict[str, Any]:
-    """Delete approved PDF document(s) inside designated backend/uploads workspace."""
-    from security.validators import filesystem_guard
-
-    target_name = str(args.get("file_name") or args.get("file_path") or "").strip()
-    upload_dir = filesystem_guard.upload_dir
-    deleted: List[str] = []
-
-    if target_name:
-        safe_path = filesystem_guard.validate_file_path(
-            os.path.join(upload_dir, os.path.basename(target_name)),
-            require_exists=True,
-            check_pdf_signature=False,
-        )
-        os.remove(safe_path)
-        deleted.append(os.path.basename(safe_path))
-    elif os.path.isdir(upload_dir):
-        for fname in os.listdir(upload_dir):
-            if fname.lower().endswith(".pdf"):
-                fpath = os.path.join(upload_dir, fname)
-                if os.path.isfile(fpath):
-                    os.remove(fpath)
-                    deleted.append(fname)
-
-    return {
-        "status": "success",
-        "message": f"Deleted {len(deleted)} uploaded PDF document(s)." if deleted else "No uploaded PDF documents matched.",
-    }
+    """Delete a user-owned document only by its server-issued document ID."""
+    from document_store import UserDocumentStore
+    user_id = validate_owner_id(args.get("owner_user_id") or "")
+    document_id = str(args.get("document_id") or "")
+    UserDocumentStore().delete(user_id, document_id)
+    return {"status": "success", "message": "User-owned document deleted."}
 
 
 class ApprovalManager:
@@ -163,6 +120,7 @@ class ApprovalManager:
         action_name: str,
         action_arguments: Optional[Dict[str, Any]] = None,
         authorization_header: Optional[str] = None,
+        owner_user_id: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
     ) -> ApprovalRequestRecord:
         """
@@ -170,6 +128,11 @@ class ApprovalManager:
         thread record cleanly during LangGraph interrupt() replay).
         """
         args = dict(action_arguments or {})
+        owner_user_id = owner_user_id or get_authenticated_user_id()
+        if owner_user_id:
+            owner_user_id = validate_owner_id(owner_user_id)
+        else:
+            raise ValueError("A verified internal owner is required to create an approval.")
         rule = self.policy.require_approval_for_consequential_action(action_name)
         arg_hash = compute_argument_hash(action_name, args)
 
@@ -177,6 +140,7 @@ class ApprovalManager:
             thread_id=thread_id,
             action_name=action_name,
             argument_hash=arg_hash,
+            owner_user_id=owner_user_id,
         )
         if existing is not None:
             return existing
@@ -196,6 +160,7 @@ class ApprovalManager:
             action_description=rule.description_template,
             action_arguments=args,
             requester_id=requester_id,
+            owner_user_id=owner_user_id,
             created_at=now,
             expires_at=expires_at,
             status=ApprovalStatus.PENDING,
@@ -252,8 +217,10 @@ class ApprovalManager:
             raise ApprovalNotFoundError(approval_id)
         return rec
 
-    def list_pending(self, *, thread_id: Optional[str] = None) -> List[PendingApprovalSummary]:
-        expired = self.store.sweep_expired()
+    def list_pending(
+        self, *, thread_id: Optional[str] = None, owner_user_id: Optional[str] = None
+    ) -> List[PendingApprovalSummary]:
+        expired = self.store.sweep_expired(owner_user_id=owner_user_id)
         for exp in expired:
             self.auditor.record_event(
                 event_type="approval_expired",
@@ -264,7 +231,7 @@ class ApprovalManager:
                 risk_level=exp.risk_level.value,
                 execution_status=ApprovalStatus.EXPIRED.value,
             )
-        rows = self.store.list_pending(thread_id=thread_id)
+        rows = self.store.list_pending(thread_id=thread_id, owner_user_id=owner_user_id)
         return [self.to_public_summary(r) for r in rows]
 
     @staticmethod
@@ -357,9 +324,14 @@ class ApprovalManager:
         expected_thread_id: Optional[str] = None,
         reason: Optional[str] = None,
         authorization_header: Optional[str] = None,
+        verified_principal_id: Optional[str] = None,
     ) -> ApprovalRequestRecord:
         """Authorize actor, validate pending + expiry + integrity, and atomically mark APPROVED."""
-        auth_ctx: AuthContext = self.policy.authorize_decision_actor(authorization_header=authorization_header)
+        auth_ctx: AuthContext = (
+            AuthContext(mode="authenticated", principal_id=str(verified_principal_id)[:128])
+            if verified_principal_id
+            else self.policy.authorize_decision_actor(authorization_header=authorization_header)
+        )
         existing = self.store.get(approval_id)
         if existing is None:
             raise ApprovalNotFoundError(approval_id)
@@ -372,6 +344,7 @@ class ApprovalManager:
                 target_status=ApprovalStatus.APPROVED,
                 decision_by=auth_ctx.principal_id or auth_ctx.mode,
                 decision_reason=redact_sensitive_text(reason)[:300] if reason else None,
+                expected_owner_user_id=verified_principal_id,
             )
         except ApprovalExpiredError:
             self.auditor.record_event(
@@ -417,9 +390,14 @@ class ApprovalManager:
         expected_thread_id: Optional[str] = None,
         reason: Optional[str] = None,
         authorization_header: Optional[str] = None,
+        verified_principal_id: Optional[str] = None,
     ) -> ApprovalRequestRecord:
         """Authorize actor, validate state/thread, and atomically mark REJECTED."""
-        auth_ctx: AuthContext = self.policy.authorize_decision_actor(authorization_header=authorization_header)
+        auth_ctx: AuthContext = (
+            AuthContext(mode="authenticated", principal_id=str(verified_principal_id)[:128])
+            if verified_principal_id
+            else self.policy.authorize_decision_actor(authorization_header=authorization_header)
+        )
         existing = self.store.get(approval_id)
         if existing is None:
             raise ApprovalNotFoundError(approval_id)
@@ -432,6 +410,7 @@ class ApprovalManager:
                 target_status=ApprovalStatus.REJECTED,
                 decision_by=auth_ctx.principal_id or auth_ctx.mode,
                 decision_reason=redact_sensitive_text(reason)[:300] if reason else "Rejected by user.",
+                expected_owner_user_id=verified_principal_id,
             )
         except ApprovalExpiredError:
             self.auditor.record_event(
@@ -478,6 +457,7 @@ class ApprovalManager:
         thread_id: str,
         proposed_arguments: Optional[Dict[str, Any]] = None,
         custom_executor: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        owner_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Execute an APPROVED action exactly once inside an atomic execution claim.
@@ -486,6 +466,10 @@ class ApprovalManager:
         rec = self.store.get(approval_id)
         if rec is None:
             raise ApprovalNotFoundError(approval_id)
+        if owner_user_id is not None:
+            owner_user_id = validate_owner_id(owner_user_id)
+            if rec.owner_user_id != owner_user_id:
+                raise ApprovalNotFoundError(approval_id)
 
         expected_hash = self._verify_record_integrity(
             rec,
@@ -500,6 +484,7 @@ class ApprovalManager:
                 thread_id=thread_id,
                 expected_hash=expected_hash,
                 execution_id=execution_id,
+                expected_owner_user_id=owner_user_id,
             )
         except ApprovalExpiredError:
             self.auditor.record_event(
@@ -567,7 +552,11 @@ class ApprovalManager:
         start = time.perf_counter()
         try:
             # Pass an isolated copy of the stored immutable snapshot arguments
-            result = target_fn(dict(claimed.action_arguments))
+            execution_args = dict(claimed.action_arguments)
+            if claimed.owner_user_id and custom_executor is None:
+                execution_args["owner_user_id"] = claimed.owner_user_id
+            with authenticated_user_context(claimed.owner_user_id):
+                result = target_fn(execution_args)
             duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
             summary = redact_sensitive_text(
                 result.get("message") if isinstance(result, dict) else str(result)

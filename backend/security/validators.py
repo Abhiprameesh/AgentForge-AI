@@ -38,7 +38,7 @@ def _get_max_upload_bytes() -> int:
 
 def get_default_upload_dir() -> str:
     """Return canonical path to the designated upload workspace."""
-    custom = os.getenv("AGENTFORGE_UPLOAD_DIR", "").strip()
+    custom = (os.getenv("AGENTFORGE_UPLOAD_ROOT") or os.getenv("AGENTFORGE_UPLOAD_DIR") or "").strip()
     if custom:
         os.makedirs(custom, exist_ok=True)
         return os.path.realpath(custom)

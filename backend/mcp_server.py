@@ -323,7 +323,17 @@ def query_research_papers(query: str, top_k: int = 3) -> Dict[str, Any]:
 
     try:
         from research_agent import retrieve_research_context_status
-        outcome = retrieve_research_context_status(clean_query, n_results=safe_k)
+        from security.request_context import get_authenticated_user_id
+        user_id = get_authenticated_user_id()
+        if not user_id:
+            return {
+                "status": "error",
+                "error": "Verified user context is required for private research retrieval.",
+                "chunks": [],
+                "untrusted_content": True,
+                "security_note": _UNTRUSTED_DATA_NOTICE,
+            }
+        outcome = retrieve_research_context_status(clean_query, n_results=safe_k, user_id=user_id)
         if outcome["status"] in ("error", "unavailable"):
             return {
                 "status": "error",

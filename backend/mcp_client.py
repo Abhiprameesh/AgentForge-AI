@@ -21,6 +21,7 @@ from resilience.exceptions import CircuitBreakerOpenError, OperationTimeoutError
 from resilience.retry import aexecute_with_retry
 from resilience.timeout import get_timeout_config, run_async_with_timeout, run_sync_with_timeout
 from security.audit_logger import redact_sensitive_text
+from security.request_context import authenticated_user_context
 from security.policy_engine import AGENT_TOOL_PERMISSIONS, policy_engine
 from security.validators import (
     GenerateMLInterviewQuestionInput,
@@ -383,6 +384,7 @@ class MCPClientManager:
         arguments: Optional[Dict[str, Any]] = None,
         session_id: str = "default",
         request_id: str = "unknown",
+        user_id: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
@@ -399,8 +401,12 @@ class MCPClientManager:
         start = time.perf_counter()
 
         def _guarded_executor(**valid_args):
+            def _execute_with_identity(**args):
+                with authenticated_user_context(user_id):
+                    return raw_executor(**args)
+
             return run_sync_with_timeout(
-                raw_executor,
+                _execute_with_identity,
                 eff_timeout,
                 operation_name=f"mcp_tool:{tool_name or 'unknown'}",
                 **valid_args,
@@ -435,6 +441,7 @@ class MCPClientManager:
                 "tool_name": tool_name or "unknown",
                 "requesting_agent": agent_name or "unknown",
                 "request_id": request_id,
+                "user_id": user_id,
             },
         ) as span:
             res = _invoke()

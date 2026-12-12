@@ -5,82 +5,61 @@ __pycache__/
 *.pyo
 *.pyd
 
-# Virtual envs
+# Virtual environments
 .venv/
 venv/
 
-# Env files
+# Environment variables (never commit real secrets)
 .env
-uploaded_document.pdf
-uploaded_doc_embeddings.json
-user_profile.json
-learning.doc
+.env.*
+!.env.example
 
-# Pytest / coverage
+# Pytest / coverage / type checking
 .pytest_cache/
 htmlcov/
+.mypy_cache/
 
 # Build / packaging
 build/
 dist/
 *.egg-info/
 
-# Mypy
-.mypy_cache/
-
-# IDEs / editors
+# IDEs / editors / OS
 .vscode/
 .idea/
-
-# OS
 .DS_Store
 Thumbs.db
 
-# Notebook
+# Notebooks
 .ipynb_checkpoints/
 
-
-# Python
-__pycache__/
-*.pyc
-
-# Virtual Environment
-.venv/
-venv/
-
-# ChromaDB
-chroma_db/
-research_db/
-agent_memory_db/
-
-# SQLite & Persistent Runtime Stores (Phase 6)
+# Runtime SQLite & persistent storage (Phase 6 & Stage 3)
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 *.db
 *.db-wal
 *.db-shm
 backend/data/
+
+# Runtime user profiles, uploads & ChromaDB stores
+**/user_profile.json
+backend/user_profiles/
+**/user_profiles/
+backend/uploads/
+chroma_db/
+research_db/
+agent_memory_db/
 backend/chroma_db/
 backend/research_db/
 backend/agent_memory_db/
-
-# Temporary Audio Files
-*.wav
-*.mp3
-
-# Uploaded Files & PDFs
 uploaded_resume.pdf
 uploaded_document.pdf
-backend/uploads/
+uploaded_doc_embeddings.json
+learning.doc
 *.pdf
 
-# Environment Variables
-.env
-.env.*
-!.env.example
-**/user_profile.json
-
-# Logs
+# Temporary audio & logs
+*.wav
+*.mp3
 *.log
-
-# VSCode
-.vscode/

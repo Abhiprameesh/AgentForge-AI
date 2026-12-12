@@ -5,6 +5,7 @@ Provides durable WAL-enabled SQLite checkpointing using the official
 """
 
 import os
+import hmac
 import secrets
 import sqlite3
 import threading
@@ -17,6 +18,10 @@ from security.audit_logger import redact_sensitive_text
 
 
 logger = get_logger("checkpointing")
+
+
+class ThreadOwnershipError(PermissionError):
+    """A LangGraph thread is unowned or belongs to a different user."""
 
 _DEFAULT_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 _DEFAULT_CHECKPOINT_DB = os.path.join(_DEFAULT_DATA_DIR, "checkpoints.db")
@@ -79,6 +84,16 @@ class CheckpointManager:
                 conn = self._open_connection(target_path)
                 saver = SqliteSaver(conn)
                 saver.setup()
+                # Additive ownership table in the checkpoint DB. Existing checkpoint
+                # rows remain untouched and ownerless legacy threads fail closed.
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS agentforge_thread_owners (
+                        thread_id TEXT PRIMARY KEY,
+                        owner_user_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )"""
+                )
+                conn.commit()
                 self._conn = conn
                 self._saver = saver
                 self._active_db_path = target_path
@@ -110,6 +125,51 @@ class CheckpointManager:
                 return "unknown"
             row = self._conn.execute("PRAGMA journal_mode;").fetchone()
             return str(row[0]) if row else "unknown"
+
+    def register_thread_owner(self, thread_id: str, user_id: str) -> None:
+        """Atomically bind a new thread to its verified owner; never reassign."""
+        if not thread_id or not user_id:
+            raise ThreadOwnershipError("Thread ownership requires a thread and verified user ID.")
+        with self._lock:
+            conn = self._conn
+            if conn is None:
+                self.get_checkpointer()
+                conn = self._conn
+            if conn is None:
+                raise RuntimeError("Checkpoint database is unavailable.")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT owner_user_id FROM agentforge_thread_owners WHERE thread_id=?",
+                    (str(thread_id),),
+                ).fetchone()
+                if row is None:
+                    conn.execute(
+                        "INSERT INTO agentforge_thread_owners(thread_id, owner_user_id) VALUES (?, ?)",
+                        (str(thread_id), str(user_id)),
+                    )
+                elif not hmac.compare_digest(str(row[0]), str(user_id)):
+                    raise ThreadOwnershipError("Thread is already owned by another user.")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    def assert_thread_owner(self, thread_id: str, user_id: str) -> None:
+        """Fail closed for unowned or cross-user checkpoint identifiers."""
+        with self._lock:
+            conn = self._conn
+            if conn is None:
+                self.get_checkpointer()
+                conn = self._conn
+            if conn is None:
+                raise RuntimeError("Checkpoint database is unavailable.")
+            row = conn.execute(
+                "SELECT owner_user_id FROM agentforge_thread_owners WHERE thread_id=?",
+                (str(thread_id or ""),),
+            ).fetchone()
+            if row is None or not hmac.compare_digest(str(row[0]), str(user_id or "")):
+                raise ThreadOwnershipError("Thread is unowned or belongs to another user.")
 
     def close(self) -> None:
         """Safely flush and close the SQLite checkpoint connection."""

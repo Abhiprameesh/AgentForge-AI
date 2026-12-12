@@ -43,31 +43,30 @@ DEFAULT_POLICIES: Dict[str, ApprovalPolicyRule] = {
         requires_approval=True,
         risk_level=RiskLevel.CRITICAL,
         why_required=(
-            "Permanently deletes all vector memories (chat, agent, and research databases), "
-            "clears the candidate profile, and removes uploaded PDF documents."
+            "Permanently deletes this authenticated user's private memories, profile, and owned uploaded documents."
         ),
-        description_template="Reset all persistent AgentForge AI memories, vector databases, user profile, and uploaded PDFs.",
+        description_template="Reset your private AgentForge AI memories, profile, and owned uploaded documents.",
     ),
     "modify_user_profile": ApprovalPolicyRule(
         action_name="modify_user_profile",
         requires_approval=True,
         risk_level=RiskLevel.MEDIUM,
-        why_required="Overwrites or modifies persistent candidate profile data stored on disk (user_profile.json).",
+        why_required="Modifies the authenticated user's private profile.",
         description_template="Modify persistent user profile metadata (career interest / skills).",
     ),
     "overwrite_user_document": ApprovalPolicyRule(
         action_name="overwrite_user_document",
         requires_approval=True,
         risk_level=RiskLevel.HIGH,
-        why_required="Overwrites an existing uploaded PDF document inside backend/uploads/.",
-        description_template="Overwrite stored PDF document in the workspace.",
+        why_required="Overwrites an existing PDF owned by the authenticated user.",
+        description_template="Overwrite an owned uploaded PDF document.",
     ),
     "delete_user_document": ApprovalPolicyRule(
         action_name="delete_user_document",
         requires_approval=True,
         risk_level=RiskLevel.HIGH,
-        why_required="Permanently deletes a stored user PDF document from backend/uploads/.",
-        description_template="Delete stored PDF document from workspace.",
+        why_required="Permanently deletes a PDF owned by the authenticated user.",
+        description_template="Delete an owned uploaded PDF document.",
     ),
     "apply_resume_changes": ApprovalPolicyRule(
         action_name="apply_resume_changes",
@@ -257,19 +256,18 @@ class ApprovalPolicyEngine:
         """Produce a redacted metadata-only preview suitable for UI & API responses without PII/secrets."""
         if action_name == "reset_all_memory":
             return {
-                "target": "All vector databases, candidate profile, and uploaded PDFs",
-                "scope": action_arguments.get("scope", "full_reset"),
+                "target": "Your private memories, profile, and owned uploaded documents",
+                "scope": action_arguments.get("scope", "current_user_only"),
             }
         if action_name == "modify_user_profile":
             skills = action_arguments.get("skills")
             return {
-                "target": "user_profile.json",
+                "target": "your private profile",
                 "updates_career_interest": bool(action_arguments.get("career_interest")),
                 "skills_count": len(skills) if isinstance(skills, list) else 0,
             }
         if action_name in ("overwrite_user_document", "delete_user_document"):
-            fname = os.path.basename(str(action_arguments.get("file_name") or action_arguments.get("file_path") or "document.pdf"))
-            return {"target_file": fname, "workspace": "backend/uploads"}
+            return {"document_id": str(action_arguments.get("document_id") or "unassigned")}
         if action_name == "apply_resume_changes":
             return {"target": "saved_resume", "operation": str(action_arguments.get("operation") or "update")}
         return {"argument_keys": sorted(str(k) for k in (action_arguments or {}).keys())[:10]}

@@ -66,6 +66,7 @@ class ApprovalRequestRecord(BaseModel):
     action_name: str = Field(..., min_length=1, max_length=64)
     action_description: str = Field(..., min_length=1, max_length=500)
     action_arguments: Dict[str, Any] = Field(default_factory=dict)
+    owner_user_id: Optional[str] = Field(default=None, max_length=64)
     requester_id: Optional[str] = Field(default=None, max_length=128)
     created_at: datetime
     expires_at: datetime

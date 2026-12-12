@@ -38,11 +38,17 @@ def _parse_pdf_pages(safe_path: str) -> str:
 
 
 @tool
-def analyze_resume(file_path: str) -> str:
+def analyze_resume(document_id: str) -> str:
     """
-    Analyze a resume PDF inside the approved upload workspace and extract text safely.
+    Analyze the caller's server-owned resume document by opaque document ID.
     """
     try:
+        from document_store import get_document_store
+        from security.request_context import get_authenticated_user_id
+        user_id = get_authenticated_user_id()
+        if not user_id:
+            return "Error: Verified user context is required to read uploaded documents."
+        file_path = get_document_store().resolve(user_id, document_id)
         safe_path = policy_engine.validate_file_access(
             file_path,
             operation="analyze_resume",

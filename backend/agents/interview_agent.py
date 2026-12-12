@@ -5,14 +5,14 @@ from agent_memory import (
     retrieve_agent_memory
 )
 
-def interview_agent(user_input, prompt=None):
+def interview_agent(user_input, prompt=None, *, user_id: str):
     if prompt is None:
         prompt = user_input
 
     # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "interview",
-        user_input
+        user_input, user_id=user_id
     )
 
     memory_context = "\n".join(
@@ -51,7 +51,8 @@ def interview_agent(user_input, prompt=None):
 
     store_agent_memory(
         "interview",
-        important_memory
+        important_memory,
+        user_id=user_id,
     )
 
     return response.content

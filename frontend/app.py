@@ -2,17 +2,132 @@ import streamlit as st
 import requests
 import os
 import sys
-import uuid
 from datetime import datetime
 import base64
+from typing import Any, Optional
 from audio_recorder_streamlit import audio_recorder
 
 _FRONTEND_DIR = os.path.dirname(os.path.abspath(__file__))
-if _FRONTEND_DIR not in sys.path:
-    sys.path.insert(0, _FRONTEND_DIR)
+_BACKEND_DIR = os.path.abspath(os.path.join(_FRONTEND_DIR, "..", "backend"))
+for _p in (_FRONTEND_DIR, _BACKEND_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from hitl_ui import render_hitl_panel
 from benchmark_ui import render_benchmark_dashboard
+from security.demo_auth import get_demo_personas, is_demo_login_available, issue_local_demo_session
+
+
+def _reset_user_scoped_ui_state(session_state: Any = None) -> None:
+    """Clear client conversation/UI cache when switching or signing out of an account."""
+    target = session_state if session_state is not None else st.session_state
+    target["messages"] = []
+    target["selected_agent"] = "None"
+    target["retrieved_chunks"] = []
+    target["session_id"] = None
+    target["observability"] = {}
+    target["evaluation"] = {}
+    target["pending_approvals"] = []
+    target["submitted_approvals"] = []
+    target["last_approval_result"] = {}
+
+
+def _clear_demo_session_state(session_state: Any = None) -> None:
+    """Clear both local demo credentials and cached user-specific UI state."""
+    target = session_state if session_state is not None else st.session_state
+    target.pop("demo_bearer_token", None)
+    target.pop("demo_account_label", None)
+    target.pop("demo_user_id_prefix", None)
+    _reset_user_scoped_ui_state(target)
+
+
+def _proxy_bearer_header() -> dict[str, str]:
+    """Read a bearer credential supplied by a trusted external auth proxy."""
+    try:
+        raw = st.context.headers.get("Authorization", "")
+    except Exception:
+        raw = ""
+    scheme, separator, token = str(raw).partition(" ")
+    if separator and scheme.lower() == "bearer" and token.strip():
+        return {"Authorization": f"Bearer {token.strip()}"}
+    return {}
+
+
+def _verified_bearer_header(
+    session_state: Any = None,
+    *,
+    proxy_headers: Optional[dict[str, str]] = None,
+    demo_enabled: Optional[bool] = None,
+) -> dict[str, str]:
+    """Return proxy Bearer header, or an active server-signed local demo Bearer token."""
+    proxy = proxy_headers if proxy_headers is not None else _proxy_bearer_header()
+    if proxy:
+        return proxy
+    target = session_state if session_state is not None else st.session_state
+    demo_tok = str(target.get("demo_bearer_token") or "").strip()
+    enabled = is_demo_login_available() if demo_enabled is None else bool(demo_enabled)
+    if demo_tok and enabled:
+        return {"Authorization": f"Bearer {demo_tok}"}
+    return {}
+
+
+def render_demo_auth_panel(
+    st_module: Any,
+    session_state: Any,
+    *,
+    proxy_headers: Optional[dict[str, str]] = None,
+    demo_enabled: Optional[bool] = None,
+    issue_fn: Any = issue_local_demo_session,
+) -> None:
+    """Render environment-gated local demo login controls in Streamlit sidebar."""
+    active_proxy = proxy_headers if proxy_headers is not None else _proxy_bearer_header()
+    if active_proxy:
+        st_module.caption("🔐 Authenticated via hosting OIDC proxy.")
+        return
+
+    enabled = is_demo_login_available() if demo_enabled is None else bool(demo_enabled)
+    if not enabled:
+        _clear_demo_session_state(session_state)
+        st_module.caption(
+            "🔒 OIDC Bearer token required. Set `AGENTFORGE_ENV=development` and "
+            "`AGENTFORGE_DEV_AUTH_ENABLED=true` for local demo sign-in."
+        )
+        return
+
+    personas = get_demo_personas()
+    persona_keys = list(personas.keys())
+    st_module.subheader("🔐 Local Demo Account")
+    selected = st_module.selectbox(
+        "Demo Identity",
+        persona_keys,
+        format_func=lambda k: personas.get(k, k),
+        key="demo_persona_selector",
+    )
+
+    col_login, col_logout = st_module.columns(2)
+    with col_login:
+        if st_module.button("Sign In", use_container_width=True, key="demo_sign_in_btn"):
+            try:
+                tok, user, label = issue_fn(selected)
+                _reset_user_scoped_ui_state(session_state)
+                session_state["demo_bearer_token"] = tok
+                session_state["demo_account_label"] = label
+                session_state["demo_user_id_prefix"] = user.user_id[:8]
+                st_module.rerun()
+            except Exception:
+                _clear_demo_session_state(session_state)
+                st_module.error("Unable to start local demo session. Verify backend development auth settings.")
+    with col_logout:
+        if st_module.button("Sign Out", use_container_width=True, key="demo_sign_out_btn"):
+            _clear_demo_session_state(session_state)
+            st_module.rerun()
+
+    active_label = session_state.get("demo_account_label")
+    active_prefix = session_state.get("demo_user_id_prefix")
+    if session_state.get("demo_bearer_token") and active_label:
+        st_module.caption(f"Signed in as **{active_label}** (`{active_prefix}...`)")
+    else:
+        st_module.caption("Not signed in. Choose **Demo User A** or **Demo User B** to start.")
 
 # PAGE CONFIG
 st.set_page_config(
@@ -50,7 +165,8 @@ if "retrieved_chunks" not in st.session_state:
     st.session_state.retrieved_chunks = []
 
 if "session_id" not in st.session_state:
-    st.session_state.session_id = str(uuid.uuid4())[:12]
+    # Set only from the backend response after it establishes ownership.
+    st.session_state.session_id = None
 
 if "observability" not in st.session_state:
     st.session_state.observability = {}
@@ -69,6 +185,9 @@ if "last_approval_result" not in st.session_state:
 
 # SIDEBAR
 with st.sidebar:
+
+    render_demo_auth_panel(st, st.session_state)
+    st.divider()
 
     st.title("📂 Document Upload")
 
@@ -182,7 +301,11 @@ with st.sidebar:
 
     st.divider()
 
-    render_hitl_panel(st, st.session_state)
+    render_hitl_panel(
+        st,
+        st.session_state,
+        auth_token=_verified_bearer_header().get("Authorization", "").removeprefix("Bearer ") or None,
+    )
 
     st.divider()
 
@@ -199,9 +322,17 @@ with st.sidebar:
     with col2:
         if st.button("🧹 Reset Memory", use_container_width=True):
             try:
-                reset_resp = requests.post("http://127.0.0.1:8000/reset-memory", timeout=10)
+                reset_resp = requests.post(
+                    "http://127.0.0.1:8000/reset-memory",
+                    headers=_verified_bearer_header(),
+                    timeout=10,
+                )
                 reset_data = reset_resp.json()
-                if reset_data.get("status") == "PENDING_APPROVAL":
+                if reset_resp.status_code >= 400:
+                    if reset_resp.status_code == 401:
+                        _clear_demo_session_state(st.session_state)
+                    st.toast(f"⚠️ {reset_data.get('detail', 'Authentication required to reset memory.')}")
+                elif reset_data.get("status") == "PENDING_APPROVAL":
                     ap_item = reset_data.get("approval") or {
                         "approval_id": reset_data.get("approval_id"),
                         "thread_id": reset_data.get("thread_id"),
@@ -304,35 +435,33 @@ Features:
             "message": user_input,
             "doc_type": doc_type,
             "audio_data": audio_data_b64,
-            "session_id": st.session_state.session_id,
         }
+        if st.session_state.session_id:
+            payload["session_id"] = st.session_state.session_id
 
-        # SAVE UPLOADED FILE INSIDE DESIGNATED UPLOAD WORKSPACE (backend/uploads)
+        upload_error = None
         if uploaded_file is not None:
             raw_bytes = uploaded_file.getbuffer()
             max_bytes = 10 * 1024 * 1024
             if len(raw_bytes) > max_bytes:
-                st.error("⚠️ Uploaded PDF exceeds the 10 MB security limit.")
+                upload_error = "Uploaded PDF exceeds the 10 MB security limit."
             else:
-                upload_dir = os.path.abspath(
-                    os.path.join(
-                        os.path.dirname(__file__),
-                        "..",
-                        "backend",
-                        "uploads",
+                try:
+                    upload_response = requests.post(
+                        "http://127.0.0.1:8000/documents",
+                        files={"file": (uploaded_file.name, bytes(raw_bytes), "application/pdf")},
+                        headers=_verified_bearer_header(),
+                        timeout=30,
                     )
-                )
-                os.makedirs(upload_dir, exist_ok=True)
-                safe_name = os.path.basename(uploaded_file.name.replace("\\", "/"))
-                safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in safe_name) or "uploaded_document.pdf"
-                if not safe_name.lower().endswith(".pdf"):
-                    safe_name += ".pdf"
-                save_path = os.path.abspath(os.path.join(upload_dir, safe_name))
-
-                with open(save_path, "wb") as f:
-                    f.write(raw_bytes)
-
-                payload["resume_path"] = save_path
+                    if upload_response.status_code == 401:
+                        _clear_demo_session_state(st.session_state)
+                        upload_error = "Authentication required or session expired. Please sign in first."
+                    elif upload_response.status_code >= 400:
+                        upload_error = "Backend rejected the uploaded document."
+                    else:
+                        payload["document_id"] = upload_response.json()["document_id"]
+                except Exception:
+                    upload_error = "Could not securely upload the document to the backend."
 
         # BACKEND REQUEST
         spinner_msg = "🧠 Research Agent analyzing paper..." if doc_type == "Research Paper" else "📄 Resume Agent reviewing ATS score..."
@@ -341,13 +470,23 @@ Features:
             audio_response_b64 = None
             
             try:
+                if upload_error:
+                    raise RuntimeError(upload_error)
 
                 response = requests.post(
                     "http://127.0.0.1:8000/chat",
-                    json=payload
+                    json=payload,
+                    headers=_verified_bearer_header(),
                 )
 
                 data = response.json()
+                if response.status_code >= 400:
+                    if response.status_code == 401:
+                        _clear_demo_session_state(st.session_state)
+                    detail_msg = data.get("detail") or f"Request rejected (HTTP {response.status_code})."
+                    raise RuntimeError(str(detail_msg))
+                if data.get("session_id"):
+                    st.session_state.session_id = data["session_id"]
 
                 agent_response = data.get(
                     "response",

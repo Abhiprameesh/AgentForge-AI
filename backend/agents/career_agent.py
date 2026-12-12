@@ -5,14 +5,14 @@ from agent_memory import (
     retrieve_agent_memory
 )
 
-def career_agent(user_input, prompt=None):
+def career_agent(user_input, prompt=None, *, user_id: str):
     if prompt is None:
         prompt = user_input
 
     # RETRIEVE MEMORY using clean user query
     memories = retrieve_agent_memory(
         "career",
-        user_input
+        user_input, user_id=user_id
     )
 
     memory_context = "\n".join(
@@ -53,7 +53,8 @@ def career_agent(user_input, prompt=None):
 
     store_agent_memory(
         "career",
-        important_memory
+        important_memory,
+        user_id=user_id,
     )
 
     return response.content

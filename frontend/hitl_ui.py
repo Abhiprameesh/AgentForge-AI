@@ -63,10 +63,12 @@ def fetch_pending_approvals(
     *,
     backend_url: str = DEFAULT_BACKEND_URL,
     http_get: Callable[..., Any] = requests.get,
+    auth_token: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """Fetch currently pending approvals from FastAPI backend safely."""
     try:
-        resp = http_get(f"{backend_url.rstrip('/')}/approvals/pending", timeout=5)
+        kwargs = {"headers": {"Authorization": f"Bearer {auth_token}"}} if auth_token else {}
+        resp = http_get(f"{backend_url.rstrip('/')}/approvals/pending", timeout=5, **kwargs)
         if getattr(resp, "status_code", 0) == 200:
             payload = resp.json()
             return list(payload.get("approvals") or []), str(payload.get("auth_mode") or "unknown")
@@ -112,7 +114,7 @@ def submit_approval_decision(
         body["reason"] = str(reason)[:300]
 
     headers: Dict[str, str] = {}
-    eff_token = auth_token or (os.getenv("HITL_AUTH_TOKEN") or "").strip()
+    eff_token = (auth_token or "").removeprefix("Bearer ").strip()
     if eff_token:
         headers["Authorization"] = f"Bearer {eff_token}"
 
@@ -147,12 +149,15 @@ def render_hitl_panel(
     backend_url: str = DEFAULT_BACKEND_URL,
     http_get: Callable[..., Any] = requests.get,
     http_post: Callable[..., Any] = requests.post,
+    auth_token: Optional[str] = None,
 ) -> None:
     """Render the dedicated Human-in-the-Loop approval panel in Streamlit."""
     st_module.subheader("🛡️ Human-in-the-Loop Approvals")
 
     # Refresh active pending approvals safely from backend and merge with active local cache
-    remote_pending, auth_mode = fetch_pending_approvals(backend_url=backend_url, http_get=http_get)
+    remote_pending, auth_mode = fetch_pending_approvals(
+        backend_url=backend_url, http_get=http_get, auth_token=auth_token
+    )
     by_id: Dict[str, Dict[str, Any]] = {}
     for item in remote_pending:
         aid = item.get("approval_id")
@@ -224,6 +229,7 @@ def render_hitl_panel(
                     session_state=session_state,
                     backend_url=backend_url,
                     http_post=http_post,
+                    auth_token=auth_token,
                 )
                 session_state["last_approval_result"] = result
                 resumed_text = result.get("response") or result.get("message")
@@ -237,6 +243,8 @@ def render_hitl_panel(
                                 "timestamp": datetime.now().strftime("%I:%M %p"),
                             }
                         )
-                refreshed, _ = fetch_pending_approvals(backend_url=backend_url, http_get=http_get)
+                refreshed, _ = fetch_pending_approvals(
+                    backend_url=backend_url, http_get=http_get, auth_token=auth_token
+                )
                 session_state["pending_approvals"] = refreshed
                 st_module.rerun()
