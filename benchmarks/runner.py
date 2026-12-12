@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence
+import uuid
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _BACKEND_DIR = os.path.join(_REPO_ROOT, "backend")
@@ -126,6 +127,14 @@ def _is_rate_limit_exception(exc: BaseException) -> bool:
     return False
 
 
+BENCHMARK_IDENTITY_NAMESPACE = uuid.UUID("c4b7f8d2-91a4-4e3f-8b5a-3e6d1c8f90a2")
+
+
+def get_benchmark_user_id(case_id: str = "default") -> str:
+    """Generate a dedicated deterministic internal UUIDv5 for isolated benchmark execution."""
+    return str(uuid.uuid5(BENCHMARK_IDENTITY_NAMESPACE, f"agentforge-benchmark:{case_id}"))
+
+
 class BenchmarkRunner:
     """
     Reproducible real-world & ablation benchmark runner preserving production state.
@@ -154,18 +163,21 @@ class BenchmarkRunner:
         model_spec: ModelBenchmarkSpec,
         ablation_mode: str,
         local_only: bool,
+        temp_root_dir: str,
         checkpoint_db_path: str,
         approval_db_path: str,
     ) -> Iterator[None]:
         """
         Temporarily bind benchmark LLM, ablation switches, zero-cost local guards, and isolated
-        temporary SQLite + in-memory RAG/memory fixtures, restoring production state cleanly on exit.
+        temporary SQLite + profile/upload/Chroma/memory fixtures, restoring production state cleanly on exit.
         """
         import agent as agent_mod
         import agents.router_agent as router_mod
         import approval
+        import chroma_store as chroma_store_mod
         import mcp_server as mcp_server_mod
         import research_agent as res_mod
+        from security.ownership import validate_owner_id
         import tools as tools_mod
         import workflow as wf_mod
 
@@ -184,24 +196,41 @@ class BenchmarkRunner:
         orig_checkpoint_db_setting = wf_mod.checkpoint_manager._explicit_db_path
         orig_approval_db_setting = approval.approval_store._explicit_db_path
 
+        temp_storage_vars = {
+            "AGENTFORGE_PROFILE_ROOT": os.path.join(temp_root_dir, "profiles"),
+            "AGENTFORGE_OWNERSHIP_DB_PATH": os.path.join(temp_root_dir, "ownership.sqlite3"),
+            "AGENTFORGE_IDENTITY_DB_PATH": os.path.join(temp_root_dir, "identities.sqlite3"),
+            "AGENTFORGE_UPLOAD_ROOT": os.path.join(temp_root_dir, "uploads"),
+            "AGENTFORGE_CHAT_MEMORY_DB_PATH": os.path.join(temp_root_dir, "chat_chroma"),
+            "AGENTFORGE_AGENT_MEMORY_DB_PATH": os.path.join(temp_root_dir, "agent_chroma"),
+            "AGENTFORGE_RESEARCH_DB_PATH": os.path.join(temp_root_dir, "research_chroma"),
+        }
+        orig_storage_env = {key: os.environ.get(key) for key in temp_storage_vars}
+
         bench_mem_lock = threading.Lock()
-        bench_agent_memories: Dict[str, List[str]] = {}
+        bench_agent_memories: Dict[tuple[str, str], List[str]] = {}
         network_guard = None
 
-        def _isolated_retrieve_mem(agent_type: str, _query: str, n_results: int = 3) -> List[str]:
+        def _isolated_retrieve_mem(agent_type: str, _query: str, n_results: int = 3, *, user_id: str) -> List[str]:
+            owner = validate_owner_id(user_id)
             if ablation_mode == "no_memory":
                 return []
             with bench_mem_lock:
-                return list(bench_agent_memories.get(agent_type, []))[-n_results:]
+                return list(bench_agent_memories.get((owner, agent_type), []))[-n_results:]
 
-        def _isolated_store_mem(agent_type: str, text: str) -> None:
+        def _isolated_store_mem(agent_type: str, text: str, *, user_id: str) -> None:
+            owner = validate_owner_id(user_id)
             if ablation_mode == "no_memory":
                 return
             with bench_mem_lock:
-                bench_agent_memories.setdefault(agent_type, []).append(str(text))
+                bench_agent_memories.setdefault((owner, agent_type), []).append(str(text))
 
-        def _isolated_rag_status(query: str, n_results: int = 3) -> Dict[str, Any]:
+        def _isolated_rag_status(query: str, n_results: int = 3, *, user_id: str) -> Dict[str, Any]:
+            owner = validate_owner_id(user_id)
             if ablation_mode == "no_rag":
+                return {"status": "empty", "chunks": [], "error": None}
+            ctx_owner = getattr(self._case_rag_ctx, "owner_id", None)
+            if ctx_owner != owner:
                 return {"status": "empty", "chunks": [], "error": None}
             chunks = getattr(self._case_rag_ctx, "chunks", None)
             if isinstance(chunks, list) and len(chunks) > 0:
@@ -215,6 +244,10 @@ class BenchmarkRunner:
         )
 
         try:
+            for env_key, env_val in temp_storage_vars.items():
+                if env_key.endswith("_ROOT") or env_key.endswith("_chroma"):
+                    os.makedirs(env_val, exist_ok=True)
+                os.environ[env_key] = env_val
             approval.approval_store.initialize(db_path=approval_db_path, force=True)
             wf_mod.app_workflow.rebuild(db_path=checkpoint_db_path, force=True)
             agent_mod.llm = target_llm
@@ -241,6 +274,12 @@ class BenchmarkRunner:
         finally:
             if network_guard is not None:
                 network_guard.__exit__(None, None, None)
+            chroma_store_mod.close_clients_under(temp_root_dir)
+            for env_key, orig_val in orig_storage_env.items():
+                if orig_val is None:
+                    os.environ.pop(env_key, None)
+                else:
+                    os.environ[env_key] = orig_val
             if orig_eval_env is None:
                 os.environ.pop("EVALUATION_ENABLED", None)
             else:
@@ -284,6 +323,7 @@ class BenchmarkRunner:
         req_id = f"bench_{case.case_id}_{secrets.token_hex(4)}"
         session_id = f"{run_id}_{case.case_id}"
         thread_id = f"thr_{run_id}_{case.case_id}"
+        benchmark_user_id = get_benchmark_user_id(case.case_id)
         synthetic = case.synthetic_context or {}
         resume_text = str(synthetic.get("resume_text") or "")
         synthetic_chunks = list(synthetic.get("research_chunks") or [])
@@ -294,8 +334,9 @@ class BenchmarkRunner:
             else {"status": "unavailable_for_mocked_or_nonlocal_execution"}
         )
 
-        # Bind thread-local synthetic research chunks cleanly for concurrent cases
+        # Bind thread-local synthetic research chunks and expected owner cleanly for concurrent cases
         self._case_rag_ctx.chunks = synthetic_chunks
+        self._case_rag_ctx.owner_id = benchmark_user_id
 
         sampler = ResourceSampler() if model_spec.provider == "ollama" and not self._is_mocked else None
         resource_during: Dict[str, Any] = {"status": "unavailable_for_mocked_or_nonlocal_execution"}
@@ -305,7 +346,8 @@ class BenchmarkRunner:
             sampler_started = True
         start_perf = time.perf_counter()
         try:
-            with start_request_trace(request_id=req_id, session_id=session_id) as trace_ctx:
+            wf_mod.checkpoint_manager.register_thread_owner(thread_id, benchmark_user_id)
+            with start_request_trace(request_id=req_id, session_id=session_id, user_id=benchmark_user_id) as trace_ctx:
                 wf_input = {
                     "user_input": case.query,
                     "user_prompt": case.query,
@@ -317,9 +359,13 @@ class BenchmarkRunner:
                     "session_id": session_id,
                     "request_id": req_id,
                     "thread_id": thread_id,
+                    "authenticated_user_id": benchmark_user_id,
                 }
                 run_cfg = {
-                    "configurable": {"thread_id": thread_id},
+                    "configurable": {
+                        "thread_id": thread_id,
+                        "owner_user_id": benchmark_user_id,
+                    },
                     "callbacks": trace_ctx.get_langchain_callbacks(),
                     "metadata": trace_ctx.get_langchain_metadata(),
                 }
@@ -436,6 +482,7 @@ class BenchmarkRunner:
             )
         finally:
             self._case_rag_ctx.chunks = None
+            self._case_rag_ctx.owner_id = None
 
     def run(
         self,
@@ -543,6 +590,7 @@ class BenchmarkRunner:
                 model_spec=spec,
                 ablation_mode=ablation_mode,
                 local_only=eff_local_only,
+                temp_root_dir=tmp_dir,
                 checkpoint_db_path=cp_db,
                 approval_db_path=ap_db,
             ):

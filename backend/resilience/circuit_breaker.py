@@ -74,6 +74,7 @@ class CircuitBreaker:
         failure_threshold: Optional[int] = None,
         recovery_timeout_seconds: Optional[float] = None,
         half_open_max_calls: Optional[int] = None,
+        clock: Optional[Callable[[], float]] = None,
     ):
         defaults = CircuitBreakerConfig.from_env()
         self.service_name = service_name
@@ -84,6 +85,7 @@ class CircuitBreaker:
         self.half_open_max_calls = (
             half_open_max_calls if half_open_max_calls is not None else defaults.half_open_max_calls
         )
+        self._clock: Callable[[], float] = clock or time.monotonic
 
         self._lock = threading.RLock()
         self._state: CircuitState = CircuitState.CLOSED
@@ -126,7 +128,7 @@ class CircuitBreaker:
 
     def _maybe_transition_to_half_open(self) -> None:
         if self._state == CircuitState.OPEN and self._opened_at is not None:
-            elapsed = time.monotonic() - self._opened_at
+            elapsed = self._clock() - self._opened_at
             if elapsed >= self.recovery_timeout_seconds:
                 old = self._state
                 self._state = CircuitState.HALF_OPEN
@@ -142,7 +144,7 @@ class CircuitBreaker:
             self._maybe_transition_to_half_open()
 
             if self._state == CircuitState.OPEN:
-                elapsed = time.monotonic() - (self._opened_at or time.monotonic())
+                elapsed = self._clock() - (self._opened_at or self._clock())
                 retry_after = max(0.0, round(self.recovery_timeout_seconds - elapsed, 2))
                 raise CircuitBreakerOpenError(self.service_name, retry_after_seconds=retry_after)
 
@@ -177,7 +179,7 @@ class CircuitBreaker:
             if self._state == CircuitState.HALF_OPEN:
                 old = self._state
                 self._state = CircuitState.OPEN
-                self._opened_at = time.monotonic()
+                self._opened_at = self._clock()
                 self._emit_transition(old, CircuitState.OPEN, "half_open_probe_failed")
                 return
 
@@ -185,7 +187,7 @@ class CircuitBreaker:
             if self._state == CircuitState.CLOSED and self._failure_count >= self.failure_threshold:
                 old = self._state
                 self._state = CircuitState.OPEN
-                self._opened_at = time.monotonic()
+                self._opened_at = self._clock()
                 self._emit_transition(old, CircuitState.OPEN, f"failure_threshold_reached:{self._failure_count}")
 
     def reset(self) -> None:

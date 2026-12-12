@@ -329,6 +329,7 @@ class RequestTraceContext:
     """
     request_id: str
     session_id: str
+    user_id: Optional[str] = None
     app_version: str = "3.0.0"
     environment: str = "development"
     selected_agent: str = "Unknown"
@@ -811,12 +812,15 @@ class RequestTraceContext:
 
     def get_langchain_metadata(self) -> Dict[str, Any]:
         """Return safe correlation metadata for LangChain/LangGraph config."""
-        return {
+        metadata = {
             "request_id": self.request_id,
             "session_id": self.session_id,
             "app_version": self.app_version,
             "environment": self.environment,
         }
+        if self.user_id:
+            metadata["user_id"] = self.user_id
+        return metadata
 
     def build_observability_summary(self) -> Dict[str, Any]:
         """Compile structured telemetry summary for API responses and UI observability."""
@@ -893,6 +897,7 @@ def start_request_trace(
     *,
     request_id: str,
     session_id: str = "default",
+    user_id: Optional[str] = None,
     app_version: Optional[str] = None,
     environment: Optional[str] = None,
 ) -> RequestTraceContext:
@@ -901,6 +906,7 @@ def start_request_trace(
     return RequestTraceContext(
         request_id=request_id,
         session_id=session_id,
+        user_id=user_id,
         app_version=app_version or cfg.release,
         environment=environment or cfg.environment,
     )

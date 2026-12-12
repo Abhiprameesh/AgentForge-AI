@@ -5,6 +5,7 @@ thread-safe singleton and shares it across research RAG and agent memory.
 """
 
 import threading
+import os
 from typing import Any, List, Optional
 
 from logging_config import get_logger
@@ -35,6 +36,12 @@ class SharedEmbeddingService:
             if self._initialized:
                 return self._model
 
+            if os.getenv("AGENTFORGE_TEST_MODE", "").strip().lower() in {"1", "true", "yes"}:
+                self._model = None
+                self._initialized = True
+                logger.info("Embedding initialization skipped in isolated test mode.")
+                return None
+
             from sentence_transformers import SentenceTransformer
 
             try:
@@ -44,6 +51,18 @@ class SharedEmbeddingService:
                     extra={"agent_name": "system"},
                 )
             except Exception:
+                if (
+                    os.getenv("AGENTFORGE_TEST_MODE", "").strip().lower() in {"1", "true", "yes"}
+                    or os.getenv("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
+                    or os.getenv("TRANSFORMERS_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
+                ):
+                    self._model = None
+                    self._initialized = True
+                    logger.warning(
+                        "Embedding model is not available in offline mode; external download fallback is disabled.",
+                        extra={"failure_category": "embedding_offline_unavailable"},
+                    )
+                    return None
                 try:
                     self._model = SentenceTransformer(self.model_name)
                     logger.info(
