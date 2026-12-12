@@ -323,7 +323,7 @@ class TestFilesystemSecurity:
 
         # Also check tools.analyze_resume rejects arbitrary paths
         from tools import analyze_resume
-        out = analyze_resume.invoke({"file_path": str(outside_pdf)})
+        out = analyze_resume.invoke({"document_id": "a9c319cc-508c-4c24-9652-75b177d70b47"})
         assert "Error" in out or "denied" in out.lower()
 
     def test_13_invalid_file_extensions_and_fake_pdf_rejected(self, isolated_engine):
@@ -357,9 +357,36 @@ class TestFilesystemSecurity:
 class TestOutputSanitizationAndAudit:
     """Tests 15-18: Output schema validation, truncation, secret redaction, audit logging."""
 
-    def test_15_tool_outputs_follow_expected_schemas(self, isolated_engine):
+    def test_15_tool_outputs_follow_expected_schemas(self, isolated_engine, tmp_path, monkeypatch):
+        import research_agent
+        from security.request_context import authenticated_user_context
+
         engine, _, _, _, _ = isolated_engine
-        # Test each local tool executes and validates against TOOL_OUTPUT_SCHEMAS
+        test_user_id = "22222222-2222-4222-8222-222222222222"
+
+        # Fail closed when private research retrieval is invoked without verified user context
+        unauth_research = engine.execute_tool(
+            agent_name="research",
+            tool_name="query_research_papers",
+            arguments={"query": "transformer attention", "top_k": 2},
+        )
+        assert unauth_research["status"] == "error"
+        assert "Verified user context" in unauth_research["error"]
+
+        class _FakeEmbedding:
+            def tolist(self):
+                return [1.0, 0.0]
+
+        fake_model = MagicMock()
+        fake_model.encode.return_value = _FakeEmbedding()
+        fake_col = MagicMock()
+        fake_col.query.return_value = {"documents": [["Attention mechanisms weigh sequence tokens dynamically."]]}
+        monkeypatch.setattr(research_agent, "embedding_model", fake_model)
+        monkeypatch.setattr(research_agent.embedding_service, "get_model", lambda: fake_model)
+        monkeypatch.setattr(research_agent.embedding_service, "encode", lambda text: [1.0, 0.0])
+        monkeypatch.setattr(research_agent, "get_collection", lambda: fake_col)
+
+        # Test each local tool executes and validates against TOOL_OUTPUT_SCHEMAS under verified user context
         checks = [
             ("career", "get_current_time", {"timezone": "UTC"}),
             ("career", "motivational_quote", {"category": "career"}),
@@ -367,11 +394,12 @@ class TestOutputSanitizationAndAudit:
             ("interview", "generate_ml_interview_question", {"topic": "rag", "difficulty": "hard"}),
             ("research", "query_research_papers", {"query": "transformer attention", "top_k": 2}),
         ]
-        for agent, tool_name, args in checks:
-            res = engine.execute_tool(agent_name=agent, tool_name=tool_name, arguments=args)
-            assert res["status"] == "success"
-            validated = TOOL_OUTPUT_SCHEMAS[tool_name].model_validate(res)
-            assert validated.status == "success"
+        with authenticated_user_context(test_user_id):
+            for agent, tool_name, args in checks:
+                res = engine.execute_tool(agent_name=agent, tool_name=tool_name, arguments=args)
+                assert res["status"] == "success"
+                validated = TOOL_OUTPUT_SCHEMAS[tool_name].model_validate(res)
+                assert validated.status == "success"
 
         # Mocked web_search verifies untrusted framing and unsafe URL filtering
         mock_search = MagicMock(return_value={

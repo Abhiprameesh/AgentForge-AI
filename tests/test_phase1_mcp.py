@@ -93,7 +93,15 @@ class TestMCPServerAndTools:
         assert res_iq["topic"] == "transformers"
 
         # 5. query_research_papers
-        res_rag = mcp_server.query_research_papers(query="attention mechanism", top_k=2)
+        import research_agent
+        from security.request_context import authenticated_user_context
+        monkeypatch.setattr(
+            research_agent,
+            "retrieve_research_context_status",
+            lambda query, n_results, user_id: {"status": "success", "chunks": [], "error": None},
+        )
+        with authenticated_user_context("7c48b93f-4502-4bc1-8cf4-8f77b813342e"):
+            res_rag = mcp_server.query_research_papers(query="attention mechanism", top_k=2)
         assert res_rag["status"] == "success"
         assert "chunks" in res_rag
 
@@ -203,33 +211,39 @@ class TestPreservedExistingCapabilities:
         """Verify analyze_resume tool remains intact and runnable."""
         from tools import analyze_resume
         # Calling analyze_resume with nonexistent path returns error string gracefully
-        result = analyze_resume.invoke({"file_path": "nonexistent_file.pdf"})
+        result = analyze_resume.invoke({"document_id": "9b91d7a0-1038-499e-a73f-a858ea5a3564"})
         assert "Error" in result or "not found" in result.lower() or "failed" in result.lower()
 
     def test_12_rag_pipeline_preserved(self):
         """Verify retrieve_research_context function is preserved and functional."""
         from research_agent import retrieve_research_context
-        res = retrieve_research_context("deep learning")
+        res = retrieve_research_context(
+            "deep learning", user_id="cdd30fd4-52e2-4657-a142-2668c8f85a85"
+        )
         assert isinstance(res, list)
 
-    def test_13_memory_persistence_preserved(self):
+    def test_13_memory_persistence_preserved(self, tmp_path):
         """Verify profile memory and agent memory functions remain operational."""
-        from profile_memory import save_profile, load_profile
+        from profile_memory import UserProfileStore
         from agent_memory import retrieve_agent_memory
 
-        # Save and load profile roundtrip
+        # This test owns its profile root and never touches user_profile.json.
+        store = UserProfileStore(tmp_path / "profiles")
+        user_id = "e3e5fca1-773e-4df7-a48a-f0c6864dfd64"
         test_profile = {"career_interest": "MLOps", "skills": ["Docker", "Kubernetes"]}
-        save_profile(test_profile)
-        loaded = load_profile()
+        store.save(user_id, test_profile)
+        loaded = store.load(user_id)
         assert loaded.get("career_interest") == "MLOps"
         assert "Docker" in loaded.get("skills", [])
 
-        # Agent memory retrieval does not throw
-        mem = retrieve_agent_memory("career", "internship advice")
+        # No embeddings are downloaded in the offline test environment.
+        mem = retrieve_agent_memory("career", "internship advice", user_id=user_id)
         assert isinstance(mem, list)
 
-    def test_14_fastapi_lifespan_integration(self):
+    def test_14_fastapi_lifespan_integration(self, monkeypatch):
         """Verify FastAPI app is configured with lifespan and routes exist."""
+        import whisper
+        monkeypatch.setattr(whisper, "load_model", lambda *args, **kwargs: None)
         from main import app
         assert app.router.lifespan_context is not None
         routes = [route.path for route in app.routes]

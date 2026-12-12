@@ -321,7 +321,10 @@ class TestTraceHierarchyAndNodeObservability:
                 with patch.object(research_agent, "embedding_model", fake_model):
                     with patch.object(research_agent, "get_collection", return_value=fake_col):
                         with start_request_trace(request_id="req_rag", session_id="sess_rag") as ctx:
-                            chunks = research_agent.retrieve_research_context("attention", n_results=2)
+                            chunks = research_agent.retrieve_research_context(
+                                "attention", n_results=2,
+                                user_id="e6972945-65e1-4c63-a284-8e276ba5a055",
+                            )
 
         assert len(chunks) == 2
         rag_obs = [o for o in fake_client.observations if o.name == "research_rag_retrieval"]
@@ -449,8 +452,11 @@ class TestTokensCostErrorsAndPrivacy:
 class TestFailOpenAndCompatibility:
     """Tests 17-20: Langfuse outage resilience, security, MCP, and disabled tracing."""
 
-    def test_17_langfuse_connection_failure_does_not_break_fastapi(self, monkeypatch):
+    def test_17_langfuse_connection_failure_does_not_break_fastapi(self, tmp_path, monkeypatch):
         import main
+        from security.authentication import AuthenticationService, AuthenticationSettings
+        from security.identity import SQLiteIdentityRegistry
+        from security.ownership import RequestOwnershipRegistry
 
         broken_client = _FakeLangfuseClient(fail_on_start=True)
         monkeypatch.setattr(langfuse_manager, "_client", broken_client)
@@ -458,6 +464,21 @@ class TestFailOpenAndCompatibility:
         monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-123")
         monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-456")
         langfuse_manager._config = langfuse_manager.config.from_env()
+
+        ownership = RequestOwnershipRegistry(tmp_path / "ownership.sqlite3")
+        auth_service = AuthenticationService(
+            AuthenticationSettings(
+                environment="test",
+                dev_auth_enabled=True,
+                dev_auth_secret="t" * 40,
+            ),
+            identity_registry=SQLiteIdentityRegistry(str(tmp_path / "identities.sqlite3")),
+        )
+        token, user = auth_service.issue_development_session()
+        session_id = ownership.establish_session(user.user_id)
+        monkeypatch.setattr(main.app.state, "authentication_service", auth_service, raising=False)
+        monkeypatch.setattr(main.app.state, "request_ownership", ownership, raising=False)
+        monkeypatch.setattr(main, "get_ownership_registry", lambda app=None: ownership)
 
         async def fake_ainvoke(wf_input, config=None):
             return {
@@ -470,7 +491,11 @@ class TestFailOpenAndCompatibility:
         with patch.object(main, "retrieve_memory", return_value=[]):
             with patch.object(main, "store_memory"):
                 with patch.object(main.app_workflow, "ainvoke", side_effect=fake_ainvoke):
-                    resp = client.post("/chat", json={"message": "Give me AI career advice", "session_id": "s1"})
+                    resp = client.post(
+                        "/chat",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={"message": "Give me AI career advice", "session_id": session_id},
+                    )
 
         assert resp.status_code == 200
         body = resp.json()
@@ -508,12 +533,30 @@ class TestFailOpenAndCompatibility:
         assert allowed["status"] == "success"
         assert "quote" in allowed
 
-    def test_20_existing_workflow_works_when_tracing_disabled(self, monkeypatch):
+    def test_20_existing_workflow_works_when_tracing_disabled(self, tmp_path, monkeypatch):
         import main
+        from security.authentication import AuthenticationService, AuthenticationSettings
+        from security.identity import SQLiteIdentityRegistry
+        from security.ownership import RequestOwnershipRegistry
 
         monkeypatch.setenv("LANGFUSE_ENABLED", "false")
         langfuse_manager.initialize(force_reinit=True)
         assert langfuse_manager.is_active is False
+
+        ownership = RequestOwnershipRegistry(tmp_path / "ownership.sqlite3")
+        auth_service = AuthenticationService(
+            AuthenticationSettings(
+                environment="test",
+                dev_auth_enabled=True,
+                dev_auth_secret="t" * 40,
+            ),
+            identity_registry=SQLiteIdentityRegistry(str(tmp_path / "identities.sqlite3")),
+        )
+        token, user = auth_service.issue_development_session()
+        session_id = ownership.establish_session(user.user_id)
+        monkeypatch.setattr(main.app.state, "authentication_service", auth_service, raising=False)
+        monkeypatch.setattr(main.app.state, "request_ownership", ownership, raising=False)
+        monkeypatch.setattr(main, "get_ownership_registry", lambda app=None: ownership)
 
         async def fake_ainvoke(wf_input, config=None):
             return {
@@ -526,7 +569,11 @@ class TestFailOpenAndCompatibility:
         with patch.object(main, "retrieve_memory", return_value=[]):
             with patch.object(main, "store_memory"):
                 with patch.object(main.app_workflow, "ainvoke", side_effect=fake_ainvoke):
-                    resp = client.post("/chat", json={"message": "Hello", "session_id": "off_s"})
+                    resp = client.post(
+                        "/chat",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={"message": "Hello", "session_id": session_id},
+                    )
 
         assert resp.status_code == 200
         body = resp.json()

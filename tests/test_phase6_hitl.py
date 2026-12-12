@@ -49,6 +49,8 @@ from observability.tracing import start_request_trace
 from pydantic import ValidationError
 import workflow
 
+TEST_OWNER_ID = "11111111-1111-4111-8111-111111111111"
+
 
 @pytest.fixture(autouse=True)
 def isolated_phase6_dbs(tmp_path, monkeypatch):
@@ -121,13 +123,15 @@ class TestPersistentCheckpointingAndRestart:
 
             # 2. Invoke consequential action -> pauses via interrupt() BEFORE execution
             thread_id = "thr_restart_test_001"
-            cfg = {"configurable": {"thread_id": thread_id}}
+            checkpoint_manager.register_thread_owner(thread_id, TEST_OWNER_ID)
+            cfg = {"configurable": {"thread_id": thread_id, "owner_user_id": TEST_OWNER_ID}}
             out1 = workflow.app_workflow.invoke(
                 {
                     "user_input": "Reset all persistent memory.",
                     "user_prompt": "Reset all persistent memory.",
                     "thread_id": thread_id,
                     "request_id": "req_cp_1",
+                    "authenticated_user_id": TEST_OWNER_ID,
                     "pending_action": {
                         "action_name": "reset_all_memory",
                         "action_arguments": {"scope": "all_collections_profile_uploads"},
@@ -156,7 +160,7 @@ class TestPersistentCheckpointingAndRestart:
             assert reloaded.thread_id == thread_id
 
             # 5. Approve and resume exact thread via Command(resume=...)
-            approval_manager.approve(approval_id, expected_thread_id=thread_id)
+            approval_manager.approve(approval_id, expected_thread_id=thread_id, verified_principal_id=TEST_OWNER_ID)
             out2 = workflow.app_workflow.invoke(
                 Command(resume={"approval_id": approval_id, "decision": "APPROVED"}),
                 config=cfg,
@@ -245,7 +249,8 @@ class TestPersistentCheckpointingAndRestart:
         ev = _mock_passing_evaluator()
 
         thread_id = "thr_tool_gate_001"
-        cfg = {"configurable": {"thread_id": thread_id}}
+        checkpoint_manager.register_thread_owner(thread_id, TEST_OWNER_ID)
+        cfg = {"configurable": {"thread_id": thread_id, "owner_user_id": TEST_OWNER_ID}}
         with (
             patch.object(workflow, "router_agent", return_value="resume"),
             patch.object(workflow, "llm", fake_llm),
@@ -260,6 +265,7 @@ class TestPersistentCheckpointingAndRestart:
                     "user_prompt": "Check the time and polish my saved resume summary.",
                     "resume_text": "ML Engineer with experience in Python, PyTorch, and FastAPI.",
                     "thread_id": thread_id,
+                    "authenticated_user_id": TEST_OWNER_ID,
                     "max_tool_iterations": 5,
                     "tool_execution_history": [],
                 },
@@ -271,7 +277,7 @@ class TestPersistentCheckpointingAndRestart:
             assert "__interrupt__" in out1
             aid = out1["__interrupt__"][0].value["approval_id"]
 
-            approval_manager.approve(aid, expected_thread_id=thread_id)
+            approval_manager.approve(aid, expected_thread_id=thread_id, verified_principal_id=TEST_OWNER_ID)
             out2 = workflow.app_workflow.invoke(
                 Command(resume={"approval_id": aid, "decision": "APPROVED"}),
                 config=cfg,
@@ -316,15 +322,24 @@ class TestApprovalLifecycleAndExecutionCorrectness:
                 thread_id="thr_life_1",
                 action_name="modify_user_profile",
                 action_arguments={"career_interest": "AI Systems", "skills": ["Python"]},
+                owner_user_id=TEST_OWNER_ID,
             )
             assert rec.status == ApprovalStatus.PENDING
             assert exec_count == 0  # 24
 
             # 12. Duplicate approval cannot succeed twice
-            approved = approval_manager.approve(rec.approval_id, expected_thread_id="thr_life_1")
+            approved = approval_manager.approve(
+                rec.approval_id,
+                expected_thread_id="thr_life_1",
+                verified_principal_id=TEST_OWNER_ID,
+            )
             assert approved.status == ApprovalStatus.APPROVED
             with pytest.raises(ApprovalStateTransitionError):
-                approval_manager.approve(rec.approval_id, expected_thread_id="thr_life_1")
+                approval_manager.approve(
+                    rec.approval_id,
+                    expected_thread_id="thr_life_1",
+                    verified_principal_id=TEST_OWNER_ID,
+                )
 
             # 25. Approved executes strictly once
             exec_out = approval_manager.execute_approved_action(
@@ -337,7 +352,7 @@ class TestApprovalLifecycleAndExecutionCorrectness:
 
             # 15 & 21. Approve or execute after execution rejected cleanly
             with pytest.raises(ApprovalStateTransitionError):
-                approval_manager.approve(rec.approval_id)
+                approval_manager.approve(rec.approval_id, verified_principal_id=TEST_OWNER_ID)
             with pytest.raises(ApprovalStateTransitionError):
                 approval_manager.execute_approved_action(approval_id=rec.approval_id, thread_id="thr_life_1")
             assert exec_count == 1
@@ -348,11 +363,16 @@ class TestApprovalLifecycleAndExecutionCorrectness:
                 thread_id="thr_life_2",
                 action_name="modify_user_profile",
                 action_arguments={"career_interest": "NLP"},
+                owner_user_id=TEST_OWNER_ID,
             )
-            rejected = approval_manager.reject(rec_rej.approval_id, reason="User declined")
+            rejected = approval_manager.reject(
+                rec_rej.approval_id,
+                reason="User declined",
+                verified_principal_id=TEST_OWNER_ID,
+            )
             assert rejected.status == ApprovalStatus.REJECTED
             with pytest.raises(ApprovalStateTransitionError):
-                approval_manager.approve(rec_rej.approval_id)
+                approval_manager.approve(rec_rej.approval_id, verified_principal_id=TEST_OWNER_ID)
             with pytest.raises(ApprovalStateTransitionError):
                 approval_manager.execute_approved_action(approval_id=rec_rej.approval_id, thread_id="thr_life_2")
             assert exec_count == 1  # Rejected action never executes
@@ -363,6 +383,7 @@ class TestApprovalLifecycleAndExecutionCorrectness:
                 thread_id="thr_life_3",
                 action_name="modify_user_profile",
                 action_arguments={"career_interest": "Robotics"},
+                owner_user_id=TEST_OWNER_ID,
                 ttl_seconds=1,
             )
             # Backdate expiry deterministically in SQLite
@@ -372,7 +393,7 @@ class TestApprovalLifecycleAndExecutionCorrectness:
                 (past_iso, rec_exp.approval_id),
             )
             with pytest.raises(ApprovalExpiredError):
-                approval_manager.approve(rec_exp.approval_id)
+                approval_manager.approve(rec_exp.approval_id, verified_principal_id=TEST_OWNER_ID)
             assert approval_manager.get_approval(rec_exp.approval_id).status == ApprovalStatus.EXPIRED
             with pytest.raises(ApprovalExpiredError):
                 approval_manager.execute_approved_action(approval_id=rec_exp.approval_id, thread_id="thr_life_3")
@@ -380,7 +401,7 @@ class TestApprovalLifecycleAndExecutionCorrectness:
 
             # 11. Unknown approval ID
             with pytest.raises(ApprovalNotFoundError):
-                approval_manager.approve("apr_nonexistent_id")
+                approval_manager.approve("apr_nonexistent_id", verified_principal_id=TEST_OWNER_ID)
 
             # 28. Execution failure recorded cleanly as EXECUTION_FAILED
             def failing_exec(_args):
@@ -392,8 +413,9 @@ class TestApprovalLifecycleAndExecutionCorrectness:
                 thread_id="thr_life_4",
                 action_name="delete_user_document",
                 action_arguments={"file_name": "old.pdf"},
+                owner_user_id=TEST_OWNER_ID,
             )
-            approval_manager.approve(rec_fail.approval_id)
+            approval_manager.approve(rec_fail.approval_id, verified_principal_id=TEST_OWNER_ID)
             fail_out = approval_manager.execute_approved_action(approval_id=rec_fail.approval_id, thread_id="thr_life_4")
             assert fail_out["final_status"] == "EXECUTION_FAILED"
             assert approval_manager.get_approval(rec_fail.approval_id).status == ApprovalStatus.EXECUTION_FAILED
@@ -427,8 +449,13 @@ class TestApprovalSecurityConcurrencyAndAuth:
                 thread_id="thr_sec_A",
                 action_name="reset_all_memory",
                 action_arguments={"scope": "safe_subset"},
+                owner_user_id=TEST_OWNER_ID,
             )
-            approval_manager.approve(rec.approval_id, expected_thread_id="thr_sec_A")
+            approval_manager.approve(
+                rec.approval_id,
+                expected_thread_id="thr_sec_A",
+                verified_principal_id=TEST_OWNER_ID,
+            )
             with pytest.raises(ApprovalTamperingError):
                 approval_manager.execute_approved_action(
                     approval_id=rec.approval_id,
@@ -452,12 +479,21 @@ class TestApprovalSecurityConcurrencyAndAuth:
                 thread_id="thr_sec_B",
                 action_name="reset_all_memory",
                 action_arguments={"scope": "all"},
+                owner_user_id=TEST_OWNER_ID,
             )
             with pytest.raises(ApprovalTamperingError):
-                approval_manager.approve(rec2.approval_id, expected_thread_id="thr_wrong_thread")
+                approval_manager.approve(
+                    rec2.approval_id,
+                    expected_thread_id="thr_wrong_thread",
+                    verified_principal_id=TEST_OWNER_ID,
+                )
 
             # 19. Replay of already rejected/executed approval via LangGraph Command(resume=...) blocked
-            approval_manager.approve(rec2.approval_id, expected_thread_id="thr_sec_B")
+            approval_manager.approve(
+                rec2.approval_id,
+                expected_thread_id="thr_sec_B",
+                verified_principal_id=TEST_OWNER_ID,
+            )
             approval_manager.execute_approved_action(approval_id=rec2.approval_id, thread_id="thr_sec_B")
             assert exec_calls == 1
             # Replay cannot re-execute
@@ -486,12 +522,17 @@ class TestApprovalSecurityConcurrencyAndAuth:
                 thread_id="thr_conc_1",
                 action_name="modify_user_profile",
                 action_arguments={"career_interest": "GenAI"},
+                owner_user_id=TEST_OWNER_ID,
             )
 
             # 8 concurrent threads try to approve simultaneously -> strictly 1 wins!
             def try_approve(_i):
                 try:
-                    approval_manager.approve(rec.approval_id, expected_thread_id="thr_conc_1")
+                    approval_manager.approve(
+                        rec.approval_id,
+                        expected_thread_id="thr_conc_1",
+                        verified_principal_id=TEST_OWNER_ID,
+                    )
                     return "APPROVED"
                 except ApprovalStateTransitionError:
                     return "CONFLICT"
@@ -529,6 +570,7 @@ class TestApprovalSecurityConcurrencyAndAuth:
             thread_id="thr_auth_1",
             action_name="reset_all_memory",
             action_arguments={"scope": "all"},
+            owner_user_id=TEST_OWNER_ID,
         )
 
         # 23. Production mode with no configured token/provider disables decisions fail-closed (503)
@@ -556,8 +598,27 @@ class TestApprovalSecurityConcurrencyAndAuth:
 class TestAPIEndpointsLangfuseAndStreamlitUI:
     """Scenarios 30-35 + Langfuse & log sanitization."""
 
-    def test_30_to_33_api_approval_lifecycle_and_validation(self, isolated_phase6_dbs):
+    def test_30_to_33_api_approval_lifecycle_and_validation(self, isolated_phase6_dbs, tmp_path, monkeypatch):
         import main
+        from security.authentication import AuthenticationService, AuthenticationSettings
+        from security.identity import SQLiteIdentityRegistry
+        from security.ownership import RequestOwnershipRegistry
+
+        ownership = RequestOwnershipRegistry(tmp_path / "ownership.sqlite3")
+        auth_service = AuthenticationService(
+            AuthenticationSettings(
+                environment="test",
+                dev_auth_enabled=True,
+                dev_auth_secret="h" * 40,
+            ),
+            identity_registry=SQLiteIdentityRegistry(str(tmp_path / "identities.sqlite3")),
+        )
+        token, user = auth_service.issue_development_session()
+        auth_headers = {"Authorization": f"Bearer {token}"}
+        server_session_id = ownership.establish_session(user.user_id)
+        monkeypatch.setattr(main.app.state, "authentication_service", auth_service, raising=False)
+        monkeypatch.setattr(main.app.state, "request_ownership", ownership, raising=False)
+        monkeypatch.setattr(main, "get_ownership_registry", lambda app=None: ownership)
 
         reset_calls = 0
 
@@ -570,12 +631,15 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
         try:
             client = TestClient(main.app)
 
+            # Unauthenticated call fails closed (401)
+            assert client.post("/reset-memory").status_code == 401
+
             # Reject unverified requester_id in schema
             with pytest.raises(ValidationError):
                 ApprovalDecisionRequest(requester_id="spoofed_admin")
 
             # Reset memory triggers paused PENDING_APPROVAL workflow (202) without executing!
-            reset_resp = client.post("/reset-memory")
+            reset_resp = client.post("/reset-memory", headers=auth_headers)
             assert reset_resp.status_code == 202
             body = reset_resp.json()
             assert body["status"] == "PENDING_APPROVAL"
@@ -584,7 +648,7 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
             assert reset_calls == 0
 
             # 30. Pending approvals endpoint lists sanitized view (no raw internal args)
-            pending_resp = client.get("/approvals/pending")
+            pending_resp = client.get("/approvals/pending", headers=auth_headers)
             assert pending_resp.status_code == 200
             pending_json = pending_resp.json()
             assert pending_json["count"] == 1
@@ -592,15 +656,17 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
             assert "action_arguments" not in pending_json["approvals"][0]
 
             # 33. Invalid approval lookup / extra client fields rejected cleanly
-            assert client.get("/approvals/apr_does_not_exist").status_code == 404
+            assert client.get("/approvals/apr_does_not_exist", headers=auth_headers).status_code == 404
             assert client.post(
                 f"/approvals/{approval_id}/approve",
+                headers=auth_headers,
                 json={"requester_id": "forged"},
             ).status_code == 422
 
             # 31. Approve endpoint resumes checkpointed LangGraph thread and executes once
             app_resp = client.post(
                 f"/approvals/{approval_id}/approve",
+                headers=auth_headers,
                 json={"thread_id": thread_id, "reason": "Confirmed by operator"},
             )
             assert app_resp.status_code == 200
@@ -610,14 +676,19 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
             assert reset_calls == 1
 
             # Duplicate POST approve fails with 409 and never double-executes
-            dup_resp = client.post(f"/approvals/{approval_id}/approve", json={"thread_id": thread_id})
+            dup_resp = client.post(
+                f"/approvals/{approval_id}/approve",
+                headers=auth_headers,
+                json={"thread_id": thread_id},
+            )
             assert dup_resp.status_code == 409
             assert reset_calls == 1
 
             # 32. Chat consequential intent -> PENDING_APPROVAL -> Reject endpoint -> never executes
             chat_pause = client.post(
                 "/chat",
-                json={"message": "Please reset all my memory now", "session_id": "client_sess"},
+                headers=auth_headers,
+                json={"message": "Please reset all my memory now", "session_id": server_session_id},
             )
             assert chat_pause.status_code == 200
             pause_data = chat_pause.json()
@@ -628,6 +699,7 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
 
             rej_resp = client.post(
                 f"/approvals/{rej_aid}/reject",
+                headers=auth_headers,
                 json={"thread_id": rej_tid, "reason": "Keep memories"},
             )
             assert rej_resp.status_code == 200
@@ -770,8 +842,13 @@ class TestAPIEndpointsLangfuseAndStreamlitUI:
                         thread_id="thr_hitl_obs",
                         action_name="modify_user_profile",
                         action_arguments={"career_interest": "Confidential Secret gsk_abcdef1234567890"},
+                        owner_user_id=TEST_OWNER_ID,
                     )
-                    approval_manager.approve(rec.approval_id, expected_thread_id="thr_hitl_obs")
+                    approval_manager.approve(
+                        rec.approval_id,
+                        expected_thread_id="thr_hitl_obs",
+                        verified_principal_id=TEST_OWNER_ID,
+                    )
 
         summary = ctx.build_observability_summary()
         event_names = [e["event_type"] for e in summary["approval_events"]]

@@ -302,8 +302,11 @@ class TestTimeouts:
         with pytest.raises(OperationTimeoutError):
             model.invoke("Hello")
 
-    def test_12_graph_execution_timeout(self, monkeypatch):
+    def test_12_graph_execution_timeout(self, tmp_path, monkeypatch):
         import main
+        from security.authentication import AuthenticationService, AuthenticationSettings
+        from security.identity import SQLiteIdentityRegistry
+        from security.ownership import RequestOwnershipRegistry
 
         # Verify dynamic deadline scales with max_tool_iterations
         d1 = compute_graph_deadline(max_tool_iterations=1, config=TimeoutConfig(llm_timeout_seconds=30, mcp_tool_timeout_seconds=15, graph_timeout_seconds=10))
@@ -312,6 +315,20 @@ class TestTimeouts:
 
         # Verify /chat cleanly cancels an overdue async LangGraph run
         monkeypatch.setenv("GRAPH_TIMEOUT_SECONDS", "0.05")
+        ownership = RequestOwnershipRegistry(tmp_path / "ownership.sqlite3")
+        auth_service = AuthenticationService(
+            AuthenticationSettings(
+                environment="test",
+                dev_auth_enabled=True,
+                dev_auth_secret="r" * 40,
+            ),
+            identity_registry=SQLiteIdentityRegistry(str(tmp_path / "identities.sqlite3")),
+        )
+        token, user = auth_service.issue_development_session()
+        session_id = ownership.establish_session(user.user_id)
+        monkeypatch.setattr(main.app.state, "authentication_service", auth_service, raising=False)
+        monkeypatch.setattr(main.app.state, "request_ownership", ownership, raising=False)
+        monkeypatch.setattr(main, "get_ownership_registry", lambda app=None: ownership)
 
         async def slow_graph(*args, **kwargs):
             import asyncio
@@ -321,7 +338,11 @@ class TestTimeouts:
         client = TestClient(main.app)
         with patch.object(main, "retrieve_memory", return_value=[]):
             with patch.object(main.app_workflow, "ainvoke", side_effect=slow_graph):
-                resp = client.post("/chat", json={"message": "Give career advice", "session_id": "gto_s"})
+                resp = client.post(
+                    "/chat",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"message": "Give career advice", "session_id": session_id},
+                )
 
         assert resp.status_code == 200
         body = resp.json()
@@ -334,7 +355,14 @@ class TestCircuitBreakerAndFallback:
     """Tests 13-17: Circuit breaker state transitions, Groq->Gemini fallback, loop prevention."""
 
     def test_13_to_15_circuit_breaker_open_half_open_and_reset(self):
-        cb = CircuitBreaker("test_service", failure_threshold=2, recovery_timeout_seconds=0.08, half_open_max_calls=1)
+        fake_now = [100.0]
+        cb = CircuitBreaker(
+            "test_service",
+            failure_threshold=2,
+            recovery_timeout_seconds=5.0,
+            half_open_max_calls=1,
+            clock=lambda: fake_now[0],
+        )
         assert cb.state == CircuitState.CLOSED
 
         # 2 transient failures open the breaker
@@ -346,8 +374,8 @@ class TestCircuitBreakerAndFallback:
         with pytest.raises(CircuitBreakerOpenError):
             cb.call(lambda: "blocked")
 
-        # Wait past recovery timeout -> transitions to HALF_OPEN
-        time.sleep(0.1)
+        # Advance deterministic clock past recovery timeout -> transitions cleanly to HALF_OPEN
+        fake_now[0] += 5.5
         assert cb.state == CircuitState.HALF_OPEN
 
         # Successful probe resets breaker back to CLOSED
@@ -415,8 +443,26 @@ class TestCircuitBreakerAndFallback:
 class TestGracefulDegradationLoggingResourcesAndObservability:
     """Tests 18-23: TTS degradation, RAG error vs empty, Langfuse retries, log redaction, shared embeddings, security."""
 
-    def test_18_tts_failure_preserves_text_output(self):
+    def test_18_tts_failure_preserves_text_output(self, tmp_path, monkeypatch):
         import main
+        from security.authentication import AuthenticationService, AuthenticationSettings
+        from security.identity import SQLiteIdentityRegistry
+        from security.ownership import RequestOwnershipRegistry
+
+        ownership = RequestOwnershipRegistry(tmp_path / "ownership.sqlite3")
+        auth_service = AuthenticationService(
+            AuthenticationSettings(
+                environment="test",
+                dev_auth_enabled=True,
+                dev_auth_secret="r" * 40,
+            ),
+            identity_registry=SQLiteIdentityRegistry(str(tmp_path / "identities.sqlite3")),
+        )
+        token, user = auth_service.issue_development_session()
+        session_id = ownership.establish_session(user.user_id)
+        monkeypatch.setattr(main.app.state, "authentication_service", auth_service, raising=False)
+        monkeypatch.setattr(main.app.state, "request_ownership", ownership, raising=False)
+        monkeypatch.setattr(main, "get_ownership_registry", lambda app=None: ownership)
 
         async def fake_ainvoke(*args, **kwargs):
             return {
@@ -433,7 +479,11 @@ class TestGracefulDegradationLoggingResourcesAndObservability:
             with patch.object(main, "store_memory"):
                 with patch.object(main.app_workflow, "ainvoke", side_effect=fake_ainvoke):
                     with patch("edge_tts.Communicate", return_value=broken_comm):
-                        resp = client.post("/chat", json={"message": "Start mock interview", "session_id": "tts_s"})
+                        resp = client.post(
+                            "/chat",
+                            headers={"Authorization": f"Bearer {token}"},
+                            json={"message": "Start mock interview", "session_id": session_id},
+                        )
 
         assert resp.status_code == 200
         body = resp.json()
@@ -449,7 +499,9 @@ class TestGracefulDegradationLoggingResourcesAndObservability:
         empty_col.query.return_value = {"documents": [[]]}
         with patch.object(research_agent, "embedding_model", fake_model):
             with patch.object(research_agent, "get_collection", return_value=empty_col):
-                empty_out = research_agent.retrieve_research_context_status("query")
+                empty_out = research_agent.retrieve_research_context_status(
+                    "query", user_id="1e157bbd-f9bd-463c-8d73-0f57facbec75"
+                )
         assert empty_out["status"] == "empty"
         assert empty_out["chunks"] == []
 
@@ -457,7 +509,9 @@ class TestGracefulDegradationLoggingResourcesAndObservability:
         failing_col.query.side_effect = ConnectionError("ChromaDB locked or unavailable")
         with patch.object(research_agent, "embedding_model", fake_model):
             with patch.object(research_agent, "get_collection", return_value=failing_col):
-                err_out = research_agent.retrieve_research_context_status("query")
+                err_out = research_agent.retrieve_research_context_status(
+                    "query", user_id="1e157bbd-f9bd-463c-8d73-0f57facbec75"
+                )
         assert err_out["status"] == "error"
         assert err_out["error"]
 
